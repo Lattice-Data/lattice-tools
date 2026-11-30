@@ -361,3 +361,48 @@ class TestSequencingType:
         wafer_cell = _index_of(cells, "### Wafer-level summary:")
 
         assert _index_of(cells, "summarize_illumina_flowcells(") == wafer_cell
+
+
+class TestStarsoloCells:
+    """The STARsolo and trimmed cells belong to the shared pipeline: after the
+    Cell Ranger and Scale cells they parallel, before the trailing SeaHub block,
+    and placed so that neither renumbers the cells before them."""
+
+    def test_the_cells_sit_between_scale_and_seahub(self, cells):
+        trimmed = _index_of(cells, "### Trimmed FASTQs (trimmed/)")
+        starsolo = _index_of(cells, "### STARsolo outputs:")
+        scale_last = _index_of(cells, "### Scale processed files validation")
+        assert scale_last < trimmed < starsolo < _seahub_indices(cells)[0]
+
+    def test_cellranger_keeps_its_cell_index(self, cells):
+        """Adding STARsolo must not move the Cell Ranger cell (see module doc)."""
+        assert _index_of(cells, "### Go through cellranger logs") == 12
+
+    def test_the_parameters_reach_the_run_context(self, cells):
+        params = _source(cells[_index_of(cells, "# Choose data source:")])
+        for name in (
+            "processed_pipeline",
+            "read_count_source",
+            "starsolo_input_search_roots",
+            "starsolo_deep_checks",
+        ):
+            assert f"{name}={name}" in params, f"{name} is not passed on"
+        assert "min_trimmed_pct = MIN_TRIMMED_PCT" in params
+
+    def test_the_gather_cell_unpacks_what_the_cells_read(self, cells):
+        gather = _source(cells[_index_of(cells, "### Gather all raw + processed")])
+        for name in (
+            "starsolo_runs",
+            "starsolo_order",
+            "trimmed_info",
+            "sample_groups",
+        ):
+            assert f"{name} = data.{name}" in gather
+
+    def test_pipeline_flags_stay_out_of_the_error_log(self, cells):
+        """Most groups carry a pipeline warn/fail; they go to their own CSV."""
+        source = _source(cells[_index_of(cells, "### STARsolo outputs:")])
+        assert "_starsolo_alerts.csv" in source
+        assert 'starsolo_alerts.extend(result["alerts"])' in source
+        written = [ln for ln in source.splitlines() if "file.write(" in ln]
+        assert written and not any("alert" in ln for ln in written)

@@ -1022,6 +1022,104 @@ After the table, a `MODALITY WARNING` names each modality that some GroupIDs lac
 printed and appended to `{order}_errors.txt`. This replaces the
 old fastq-count comparison (`MISMATCH FQ COUNTS`), which no longer runs for either platform.
 
+### STARsolo deliveries (`processed/starsolo/`)
+
+`bcp/qa.ipynb` validates the Biohub STARsolo pipeline's output alongside Cell
+Ranger's. Point the notebook at the order prefix as usual; each group is routed
+to whichever pipeline it has. The code is in `qa_starsolo.py` (parsers and
+checks) and `qa_gather.py` (listing and reading).
+
+Layout:
+
+```
+{proj}/{order}/
+    STARSolo/Run_{date}[_tag]/run_summary.csv, run_qc_flags.csv, reports/, ...
+    starsolo_sample_map.csv
+    {group}/
+        raw/                  vendor delivery: a CRAM, or FASTQs
+        trimmed/              optional: FASTQs trimmed from the raw CRAM
+        fastqc/               optional: older runs put FastQC here
+        processed/starsolo/Run_{date}[_tag]/
+            cellcalled/  h5/  report/  sj/  star/  [fastqc/]
+```
+
+`STARSolo/` and `pipeline_info/` are order-level folders, not sample groups.
+
+Parameters (Cell 1):
+
+| parameter | default | meaning |
+| --- | --- | --- |
+| `processed_pipeline` | `None` | `None` validates whichever of `cellranger/` or `starsolo/` a group has. A group with both stops the run until this is `'cellranger'` or `'starsolo'`. |
+| `read_count_source` | `None` | Where STAR's input FASTQs are looked up: `None` is `trimmed/` when it holds the file, otherwise `raw/`; or force `'trimmed'` / `'raw'`. |
+| `starsolo_input_search_roots` | `[]` | `s3://` prefixes searched for FASTQs STAR pooled from another order. A project prefix (`s3://czi-novogene/{proj}`) searches every order in it; an order prefix searches that order. |
+| `min_trimmed_pct` | `70` | Warn when fewer than this percentage of raw reads survive trimming. |
+| `starsolo_deep_checks` | `False` | Also read every per-cell metadata CSV to count its rows. |
+
+What is checked, per group routed to STARsolo:
+
+- **Files.** 38 required outputs, one optional (`star/Solo.out/SJ/raw/features.tsv`),
+  and a FastQC report pair per input FASTQ, in the run folder or in the group's
+  `fastqc/`. Anything else is listed as extra. No zero-byte objects, and size
+  floors on the outputs a truncated upload hits. The EM matrix is required only
+  when multi-mapper counting is on. **No BAM index is required**: the pipeline
+  does not write one and nothing here reads the BAM by region.
+- **Run options.** STAR 2.7.11a; `--soloFeatures GeneFull_Ex50pAS SJ`,
+  `--soloMultiMappers EM`, `--outSAMtype BAM SortedByCoordinate`,
+  `--soloType CB_UMI_Simple`; EmptyDrops cell calling; barcode and UMI lengths
+  and whitelist size for the assay; `sample` equals the group folder. Every
+  option `resolved_run.txt` declares must equal what `Log.out` shows STAR ran.
+- **Read counts.** STAR's input read count equals the summed `read_count` of the
+  sidecars of the FASTQs it recorded, and equals `Log.final.out`. A FASTQ whose
+  sidecar cannot be found is reported as `STARSOLO INPUT NOT LOCATED`, not as a
+  mismatch; set `starsolo_input_search_roots` when reads were pooled across orders.
+- **Read accounting.** `Barcodes.stats`, `Features.stats` and `Log.final.out`
+  must add up exactly, and the fractions in `Summary.csv` must follow from them.
+- **Cell counts.** `cellcall_stats.json`, `sj_filter_stats.json` and
+  `{group}_summary.csv` agree (plus the per-cell CSV with the deep checks on).
+- **Summary pass-through.** `{group}_summary.csv` repeats `Summary.csv` and
+  `Log.final.out` exactly. Sequencing saturation is excluded: the report
+  recomputes it, so both values are shown instead.
+- **Pipeline QC flags.** The `warn`/`fail` checks and triggered notices in
+  `{group}_qc_flags.json` are written to `{order}_starsolo_alerts.csv` as
+  reported. They are not QA errors.
+
+Per order: `STARSolo/{run}/run_summary.csv` and `run_qc_flags.csv` exist, the
+summary has one row per STARsolo group and each row equals that group's summary,
+and `starsolo_sample_map.csv` separates groups that were never submitted
+(`NOT SUBMITTED TO STARSOLO`, a note) from groups whose output is missing (an
+error). The index FASTA and GTF paths are printed per species; they carry no
+accession or release, so reference identity cannot be asserted
+(`REFERENCE PROVENANCE` warning).
+
+Per group with a `trimmed/` folder, whichever pipeline processed it: the 15
+expected files; R1 and R2 read counts equal; trimmed plus unmatched reads equal
+the raw CRAM's; the trimmer's input equals the raw CRAM's; the trimming rate
+against `min_trimmed_pct`; and the Q30 gate on the trimmed R1/R2 stats, as a
+warning.
+
+Outputs in `qa_outs/`: `{order}_starsolo_summary.csv`, `{order}_starsolo_alerts.csv`,
+`{order}_starsolo_missing.csv`, `{order}_trimmed_summary.csv`,
+`{order}_trimmed_missing.csv`; errors, warnings and notes go to
+`{order}_errors.txt`, extra files to `{order}_process_extra.txt`.
+
+Limits:
+
+- Manifest mode validates STARsolo files without sizes (so no size checks) and
+  does not see `trimmed/`, because a manifest keeps only `raw/` and `processed/` keys.
+- The Cell Ranger read-count check is unchanged and still compares against `raw/`.
+- The expected-file list records what the pipeline writes today (323 groups in
+  seven orders); a file it should write but never has will not be flagged.
+
+Planned, not built:
+
+- Matrix integrity: MTX header against barcode and feature line counts, `.h5`
+  shape against the MTX, `cellcalled/barcodes.tsv.gz` line count against cells
+  called. These belong behind `starsolo_deep_checks`.
+- Cohort outliers on the per-sample minimum-UMI threshold.
+- Recomputing the pipeline's QC flags from primary outputs.
+- Checksum verification of processed outputs.
+- Asserting a reference manifest, once the pipeline emits one.
+
 ### SeaHub lab raw QA (`raw_assay='seahub_sci'`)
 
 Collaborator lab trimmed uploads (`czi-{lab}`, `{lab}-seahub-bcp`) are QA'd in
