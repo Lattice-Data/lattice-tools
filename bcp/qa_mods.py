@@ -30,6 +30,7 @@ from qa_constants import (
     SEAHUB_STEM_NO_TYPE_RE,
     SEAHUB_STEM_RE,
     SEAHUB_TRIM_SUFFIXES,
+    WEB_SUMMARY_ALERT_TABS,
     cellranger_expected,
     cellranger_ignore,
     chemistries,
@@ -639,12 +640,10 @@ def parse_web_summ(f):
         if "software" not in report:
             header_info = data["library"]["data"]["header_info"]
             report["software"] = header_info["Pipeline Version"]
-        report["gex_alerts"] = data["library"]["data"]["gex_tab"]["alerts"]
-        if (
-            "crispr_tab" in data["library"]["data"]
-            and data["library"]["data"]["crispr_tab"]
-        ):
-            report["crispr_alerts"] = data["library"]["data"]["crispr_tab"]["alerts"]
+        for tab_key in WEB_SUMMARY_ALERT_TABS:
+            tab = data["library"]["data"].get(tab_key)
+            if tab:
+                report[tab_key.removesuffix("_tab") + "_alerts"] = tab["alerts"]
 
     if "summary" in data:
         report["gex_alerts"] = data["summary"]["alarms"]["alarms"]

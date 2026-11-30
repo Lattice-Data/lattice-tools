@@ -1178,6 +1178,77 @@ class TestParseWebSumm:
         path = self._write_count_summary(tmp_path, "cellranger-10.1.0")
         assert parse_web_summ(path)["software"] == "cellranger-10.1.0"
 
+    # --- multi library tabs with alerts (synthetic) ---
+
+    @staticmethod
+    def _write_multi_summary(tmp_path, tabs):
+        import json
+
+        data = {
+            "sample": {"subcommand": "multi"},
+            "library": {
+                "data": {
+                    "header_info": {"Pipeline Version": "cellranger-10.0.0"},
+                    "gex_tab": {
+                        "content": {
+                            "parameters_table": {
+                                "rows": [
+                                    ["Chemistry", "Single Cell 5' R2-only v3"],
+                                    ["Include Introns", "true"],
+                                    ["Transcriptome", "GRCh38-BCP-v48"],
+                                ]
+                            }
+                        },
+                        "alerts": [{"id": "gex1"}],
+                    },
+                    **tabs,
+                }
+            },
+        }
+        path = tmp_path / "web_summary.html"
+        path.write_text(
+            f"<html><script>const data = {json.dumps(data)}</script></html>"
+        )
+        return str(path)
+
+    def test_multi_tab_alerts_are_parsed(self, tmp_path):
+        """VDJ-T, VDJ-B, Antibody and Hashtag tab alerts each get a report key."""
+        path = self._write_multi_summary(
+            tmp_path,
+            {
+                "vdj_t_tab": {"content": {}, "alerts": [{"id": "t1"}]},
+                "vdj_b_tab": {"content": {}, "alerts": [{"id": "b1"}]},
+                "antibody_tab": {"content": {}, "alerts": [{"id": "a1"}]},
+                "hashtag_tab": {"content": {}, "alerts": [{"id": "h1"}]},
+            },
+        )
+        report = parse_web_summ(path)
+        assert report["gex_alerts"] == [{"id": "gex1"}]
+        assert report["vdj_t_alerts"] == [{"id": "t1"}]
+        assert report["vdj_b_alerts"] == [{"id": "b1"}]
+        assert report["antibody_alerts"] == [{"id": "a1"}]
+        assert report["hashtag_alerts"] == [{"id": "h1"}]
+
+    def test_multi_absent_tabs_have_no_alert_keys(self, tmp_path):
+        """Tabs the run did not produce are null in the JSON and add no key."""
+        path = self._write_multi_summary(
+            tmp_path,
+            {
+                "vdj_t_tab": None,
+                "vdj_b_tab": None,
+                "antibody_tab": None,
+                "hashtag_tab": None,
+            },
+        )
+        report = parse_web_summ(path)
+        for key in (
+            "vdj_t_alerts",
+            "vdj_b_alerts",
+            "antibody_alerts",
+            "hashtag_alerts",
+        ):
+            assert key not in report
+
     def test_no_embedded_json_raises(self, tmp_path):
         path = tmp_path / "web_summary.html"
         path.write_text("<html><script>var x = 1;</script></html>")

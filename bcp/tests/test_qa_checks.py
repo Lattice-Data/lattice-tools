@@ -867,6 +867,28 @@ class TestValidateProcessedGroup:
         assert gex_alert["group"] == "G1"
         assert cri_alert["group"] == "G1"
 
+    def test_vdj_antibody_hashtag_alerts_populated(self):
+        """VDJ-T, VDJ-B, Antibody and Hashtag tab alerts get their own modality."""
+        report = {
+            "chem": "5p",
+            "extra": ["Antibody"],
+            "software": "cellranger-10.0.0",
+            "gex_alerts": [],
+            "vdj_t_alerts": [{"id": "t1"}],
+            "vdj_b_alerts": [{"id": "b1"}],
+            "antibody_alerts": [{"id": "a1"}],
+            "hashtag_alerts": [{"id": "h1"}],
+        }
+        proc_files = ["proj/g/processed/cellranger/run/outs/config.csv"]
+        result = validate_processed_group("G1", proc_files, report, {})
+        assert {(a["modality"], a["id"]) for a in result["alerts"]} == {
+            ("VDJ-T", "t1"),
+            ("VDJ-B", "b1"),
+            ("ADT", "a1"),
+            ("HTO", "h1"),
+        }
+        assert all(a["group"] == "G1" for a in result["alerts"])
+
     def test_missing_expected_file(self):
         """When an expected outs file is missing, proc_missing is populated."""
         report = {

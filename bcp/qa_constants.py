@@ -227,6 +227,20 @@ METRICS_SUMMARY_LIBRARY_TYPES = {
     "CRISPR Guide Capture": "CRI_reads",
 }
 
+# Library tabs in a cellranger multi web_summary.html (keys of
+# data["library"]["data"]) whose alerts QA reports, mapped to the modality
+# label in the process alerts table. parse_web_summ stores each tab's alerts
+# as "<tab key without _tab>_alerts" (gex_alerts, vdj_t_alerts, ...). A tab
+# the run did not produce is None in the JSON and is skipped.
+WEB_SUMMARY_ALERT_TABS = {
+    "gex_tab": "GEX",
+    "crispr_tab": "CRI",
+    "vdj_t_tab": "VDJ-T",
+    "vdj_b_tab": "VDJ-B",
+    "antibody_tab": "ADT",
+    "hashtag_tab": "HTO",
+}
+
 raw_expected = {
     "sci_jumbo": [
         ".cram",

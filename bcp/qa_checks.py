@@ -28,6 +28,7 @@ from qa_constants import (
     SCALE_WORKFLOW_REQUIRED_PARAMS,
     SEAHUB_TRIM_TO_BARE_SUFFIX,
     SEAHUB_BARE_OPTIONAL,
+    WEB_SUMMARY_ALERT_TABS,
 )
 from qa_mods import (
     cellranger_expected,
@@ -1215,12 +1216,9 @@ def validate_processed_group(
                     f"CR ERROR: {group_name} create-bam is {bam} but should be true"
                 )
 
-    for a in report.get("gex_alerts", []):
-        alert = {"group": group_name, "modality": "GEX", **a}
-        alerts.append(alert)
-    for a in report.get("crispr_alerts", []):
-        alert = {"group": group_name, "modality": "CRI", **a}
-        alerts.append(alert)
+    for tab_key, modality in WEB_SUMMARY_ALERT_TABS.items():
+        for a in report.get(tab_key.removesuffix("_tab") + "_alerts", []):
+            alerts.append({"group": group_name, "modality": modality, **a})
 
     if sub == "multi" and software in cellranger_expected:
         if chem == "flex":
