@@ -224,7 +224,9 @@ class QADataGatherer:
         self._data.all_raw_files = all_raw
         self._data.all_proc_files = all_proc
         self._data.has_raw = len(all_raw) > 0
-        self._data.has_processed = len(all_proc) > 0
+        # STARsolo keys were routed out of all_proc above, so an order that only
+        # STARsolo processed has an empty all_proc and still has processed output.
+        self._data.has_processed = bool(all_proc) or bool(self._data.starsolo_runs)
         if self.raw_assay == "seahub_sci" and self._data.has_raw:
             self._enrich_seahub_raw_files(self.ctx.order)
         self._finish_starsolo()
@@ -1077,7 +1079,15 @@ class QADataGatherer:
             run["files"] = {
                 k[len(run_prefix) :]: None for k in solo if k.startswith(run_prefix)
             }
+            # The manifest loader drops the group's fastqc/ folder, so whether
+            # FastQC sits there is unknown rather than "no".
+            run["group_fastqc"] = None
             self._data.starsolo_runs[group] = run
+        if self._data.starsolo_runs:
+            # Likewise STARSolo/ and starsolo_sample_map.csv are not in a
+            # manifest's raw/ and processed/ keys: say so rather than let the
+            # order-level checks read their absence as a defect.
+            self._data.starsolo_order = {"available": False}
         if ambiguous:
             raise ValueError(
                 f"{len(ambiguous)} group(s) have both cellranger/ and starsolo/ "
@@ -1315,21 +1325,30 @@ class QADataGatherer:
                 candidates = [f"{prefix}/" if prefix else ""]
             else:
                 with self._metadata_lock:
-                    if root not in children:
-                        try:
-                            listing = self.s3.list_objects(
-                                Bucket=bucket, Prefix=f"{prefix}/", Delimiter="/"
-                            )
-                            children[root] = [
-                                e["Prefix"] for e in listing.get("CommonPrefixes", [])
-                            ]
-                        except Exception as exc:  # noqa: BLE001
-                            children[root] = []
-                            self._data.gathering_warnings.append(
-                                f"SEARCH ROOT UNLISTABLE {root} "
-                                f"({type(exc).__name__}: {exc})"
-                            )
-                    candidates = list(children[root])
+                    cached = children.get(root)
+                if cached is None:
+                    # Listed outside the lock so the other locate workers are not
+                    # held up by this round trip; two workers racing here list
+                    # the same thing once each, and the first write wins.
+                    warning = None
+                    try:
+                        listing = self.s3.list_objects(
+                            Bucket=bucket, Prefix=f"{prefix}/", Delimiter="/"
+                        )
+                        found = [e["Prefix"] for e in listing.get("CommonPrefixes", [])]
+                    except Exception as exc:  # noqa: BLE001
+                        found = []
+                        warning = (
+                            f"SEARCH ROOT UNLISTABLE {root} "
+                            f"({type(exc).__name__}: {exc})"
+                        )
+                    with self._metadata_lock:
+                        if root not in children:
+                            children[root] = found
+                            if warning:
+                                self._data.gathering_warnings.append(warning)
+                        cached = children[root]
+                candidates = list(cached)
             for candidate in candidates:
                 if f"s3://{bucket}/{candidate}".rstrip("/") == own_order:
                     continue

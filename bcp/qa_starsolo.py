@@ -583,9 +583,15 @@ def _check_files(
         resolved.get("r2_files", [])
     )
     run_fastqc = {f for f in present if f.startswith("fastqc/")}
-    group_fastqc = set(run.get("group_fastqc", []))
+    # None means the group-level fastqc/ folder was not listed (manifest mode).
+    fastqc_unknown = run.get("group_fastqc") is None
+    group_fastqc = set(run.get("group_fastqc") or [])
     fastqc_expected = expected_fastqc_names(fastq_names)
-    if fastqc_expected:
+    if fastqc_unknown and not run_fastqc:
+        # FastQC is not in the run folder and the other place it may be was
+        # never listed, so its absence cannot be judged.
+        pass
+    elif fastqc_expected:
         # Either location is fine, but one of them must hold the whole set.
         in_run = {f"fastqc/{n}" for n in fastqc_expected}
         if not in_run <= run_fastqc and not set(fastqc_expected) <= group_fastqc:
@@ -989,7 +995,8 @@ def validate_starsolo_group(group: str, run: dict[str, Any]) -> dict[str, Any]:
     - ``files``: path relative to the run folder -> size (``None`` if unknown);
     - ``texts``: relative path -> text of each small stats file that was read;
     - ``unreadable``: relative path -> why a listed file could not be read;
-    - ``group_fastqc``: basenames in the group-level ``fastqc/`` folder;
+    - ``group_fastqc``: basenames in the group-level ``fastqc/`` folder, or
+      ``None`` when that folder was not listed (manifest mode);
     - ``inputs``: FASTQ name STAR recorded -> ``{"read_count", "location"}``;
     - ``per_cell_rows``: row count of the per-cell CSV, or ``None`` when the
       deep checks are off.
@@ -1198,6 +1205,33 @@ def validate_trimmed_group(
 # ---------------------------------------------------------------------------
 
 
+def _reference_findings(
+    infos: list[dict[str, Any]], warnings: list[str], notes: list[str]
+) -> None:
+    """STAR version spread and the references used, across an order's groups."""
+    versions = sorted({str(i["star_version"]) for i in infos if i.get("star_version")})
+    if len(versions) > 1:
+        warnings.append(
+            f"STARSOLO ORDER WARNING: groups ran {len(versions)} STAR versions: "
+            + ", ".join(versions)
+        )
+    references: dict[tuple[str, str, str], int] = {}
+    for i in infos:
+        key = (
+            str(i.get("species") or ""),
+            str(i.get("genome_fasta") or ""),
+            str(i.get("gtf") or ""),
+        )
+        references[key] = references.get(key, 0) + 1
+    for (species, fasta, gtf), n in sorted(references.items()):
+        notes.append(f"REFERENCE: {n} group(s) used {species}: {fasta} + {gtf}")
+    if infos:
+        warnings.append(
+            "REFERENCE PROVENANCE: STARsolo records only the index build paths; "
+            "no assembly accession or annotation release is available to check"
+        )
+
+
 def validate_starsolo_order(
     order_info: dict[str, Any],
     group_results: dict[str, dict[str, Any]],
@@ -1206,7 +1240,9 @@ def validate_starsolo_order(
     """
     Order-level STARsolo checks.
 
-    ``order_info`` carries ``run_dirs`` (folders under ``STARSolo/``),
+    ``order_info`` with ``available`` set to ``False`` means the order-level
+    folders were not listed (manifest mode); only the reference summary is
+    produced then.  Otherwise it carries ``run_dirs`` (folders under ``STARSolo/``),
     ``files`` (run folder -> relative path -> size), ``run_summary`` (run folder
     -> parsed rows, or absent) and ``sample_map`` (groups, or ``None``).
     ``group_results`` is ``validate_starsolo_group``'s output per group;
@@ -1219,6 +1255,18 @@ def validate_starsolo_order(
     notes: list[str] = []
     starsolo_groups = sorted(group_results)
     if not starsolo_groups and not order_info.get("run_dirs"):
+        return {"errors": errors, "warnings": warnings, "notes": notes}
+
+    infos = [r["info"] for r in group_results.values() if r.get("info")]
+    if order_info.get("available") is False:
+        # Manifest mode: STARSolo/, starsolo_sample_map.csv and the full group
+        # list are not in the manifest, so nothing about them can be asserted.
+        notes.append(
+            "ORDER-LEVEL STARSOLO CHECKS SKIPPED: a manifest does not list "
+            f"{STARSOLO_ORDER_FOLDER}/ or {STARSOLO_SAMPLE_MAP}; run in s3 mode "
+            "to check run_summary.csv and the sample map"
+        )
+        _reference_findings(infos, warnings, notes)
         return {"errors": errors, "warnings": warnings, "notes": notes}
 
     order_runs: list[str] = list(order_info.get("run_dirs", []))
@@ -1316,26 +1364,5 @@ def validate_starsolo_order(
                 + ", ".join(not_submitted)
             )
 
-    infos = [r["info"] for r in group_results.values() if r.get("info")]
-    versions = sorted({str(i["star_version"]) for i in infos if i.get("star_version")})
-    if len(versions) > 1:
-        warnings.append(
-            f"STARSOLO ORDER WARNING: groups ran {len(versions)} STAR versions: "
-            + ", ".join(versions)
-        )
-    references: dict[tuple[str, str, str], int] = {}
-    for i in infos:
-        key = (
-            str(i.get("species") or ""),
-            str(i.get("genome_fasta") or ""),
-            str(i.get("gtf") or ""),
-        )
-        references[key] = references.get(key, 0) + 1
-    for (species, fasta, gtf), n in sorted(references.items()):
-        notes.append(f"REFERENCE: {n} group(s) used {species}: {fasta} + {gtf}")
-    if infos:
-        warnings.append(
-            "REFERENCE PROVENANCE: STARsolo records only the index build paths; "
-            "no assembly accession or annotation release is available to check"
-        )
+    _reference_findings(infos, warnings, notes)
     return {"errors": errors, "warnings": warnings, "notes": notes}

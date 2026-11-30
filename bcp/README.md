@@ -1104,8 +1104,10 @@ Outputs in `qa_outs/`: `{order}_starsolo_summary.csv`, `{order}_starsolo_alerts.
 
 Limits:
 
-- Manifest mode validates STARsolo files without sizes (so no size checks) and
-  does not see `trimmed/`, because a manifest keeps only `raw/` and `processed/` keys.
+- Manifest mode keeps only `raw/` and `processed/` keys, so it validates STARsolo
+  files without sizes (no size checks), does not see `trimmed/`, cannot judge
+  FastQC that sits in the group's `fastqc/` folder, and skips the order-level
+  checks (`ORDER-LEVEL STARSOLO CHECKS SKIPPED` note). Use s3 mode for those.
 - The Cell Ranger read-count check is unchanged and still compares against `raw/`.
 - The expected-file list records what the pipeline writes today (323 groups in
   seven orders); a file it should write but never has will not be flagged.

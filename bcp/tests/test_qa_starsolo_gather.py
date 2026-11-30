@@ -13,7 +13,11 @@ import json
 import pytest
 
 from qa_gather import gather_qa_data
-from qa_starsolo import validate_starsolo_group, validate_trimmed_group
+from qa_starsolo import (
+    validate_starsolo_group,
+    validate_starsolo_order,
+    validate_trimmed_group,
+)
 from tests.qa_starsolo_helpers import (
     RUN_DIR,
     fastq,
@@ -448,12 +452,30 @@ class TestManifestMode:
         )
         data = _gather(d, raw_assay="10x", **self._ctx(tmp_path, d))
         assert data.all_proc_files == {}
+        # The notebook takes validate_processed from this; with every processed
+        # key routed to STARsolo it must still say there is processed output.
+        assert data.has_processed is True
         run = data.starsolo_runs["G1"]
         assert run["run_dir"] == RUN_DIR
         # A manifest carries no sizes, so the size checks have nothing to judge.
         assert set(run["files"].values()) == {None}
         assert run["inputs"][fastq()]["read_count"] == 1000
-        assert validate_starsolo_group("G1", run)["errors"] == []
+        result = validate_starsolo_group("G1", run)
+        assert result["errors"] == []
+        assert result["proc_missing"] == []
+        assert result["process_extra"] == []
+
+    def test_solo_out_raw_matrices_are_processed_files_not_raw_ones(self, tmp_path):
+        """STARsolo's own raw/ matrix folders sit under processed/; only the
+        group's raw/ folder is the raw delivery."""
+        d = Delivery()
+        d.raw_fastq()
+        d.starsolo()
+        data = _gather(d, raw_assay="10x", **self._ctx(tmp_path, d))
+        assert all("/processed/" not in k for k in data.all_raw_files)
+        assert len(data.all_raw_files) == 4
+        files = data.starsolo_runs["G1"]["files"]
+        assert "star/Solo.out/SJ/raw/matrix.mtx.gz" in files
 
     def test_both_pipelines_in_a_manifest_need_a_choice(self, tmp_path):
         d = Delivery()
@@ -475,3 +497,92 @@ class TestManifestMode:
         assert data.all_proc_files == {
             "G1": [f"{ORDER}G1/processed/cellranger/Run_2000-01-10/outs/config.csv"]
         }
+
+    def _starsolo_only(self, tmp_path, *, fastqc_in_run: bool = True):
+        d = Delivery()
+        d.raw_fastq()
+        d.starsolo(
+            texts=run_texts()
+            | {"star/resolved_run.txt": resolved_run_text(library_id="raw")},
+            fastqc_in_run=fastqc_in_run,
+        )
+        return _gather(d, raw_assay="10x", **self._ctx(tmp_path, d))
+
+    def test_order_level_checks_are_skipped_not_failed(self, tmp_path):
+        """A manifest lists neither STARSolo/ nor the sample map; their absence
+        from it says nothing about the order."""
+        data = self._starsolo_only(tmp_path)
+        assert data.starsolo_order == {"available": False}
+        results = {
+            g: validate_starsolo_group(g, run) for g, run in data.starsolo_runs.items()
+        }
+        out = validate_starsolo_order(data.starsolo_order, results, data.sample_groups)
+        assert out["errors"] == []
+        assert [w.split(":")[0] for w in out["warnings"]] == ["REFERENCE PROVENANCE"]
+        assert any(
+            n.startswith("ORDER-LEVEL STARSOLO CHECKS SKIPPED") for n in out["notes"]
+        )
+        assert any(n.startswith("REFERENCE:") for n in out["notes"])
+
+    def test_fastqc_beside_raw_is_unknown_not_missing(self, tmp_path):
+        """The manifest loader drops the group's fastqc/ folder."""
+        data = self._starsolo_only(tmp_path, fastqc_in_run=False)
+        run = data.starsolo_runs["G1"]
+        assert run["group_fastqc"] is None
+        assert validate_starsolo_group("G1", run)["proc_missing"] == []
+
+    def test_an_incomplete_fastqc_set_in_the_run_folder_is_still_missing(
+        self, tmp_path
+    ):
+        data = self._starsolo_only(tmp_path)
+        run = data.starsolo_runs["G1"]
+        gone = f"fastqc/{fastq(read='R2')[: -len('.fastq.gz')]}_fastqc.zip"
+        del run["files"][gone]
+        assert validate_starsolo_group("G1", run)["proc_missing"] == [
+            {"group": "G1", gone: "Y"}
+        ]
+
+    def test_a_cellranger_only_manifest_leaves_the_order_info_empty(self, tmp_path):
+        d = Delivery()
+        d.cellranger()
+        data = _gather(d, raw_assay="10x", **self._ctx(tmp_path, d))
+        assert data.starsolo_order == {}
+        assert data.has_processed is True
+
+
+class TestSearchRootListing:
+    def test_a_project_root_is_listed_once_for_all_inputs(self):
+        """The cache is what keeps a 100-group order from listing the project
+        100 times; the listing itself now happens outside the lock."""
+        d = Delivery()
+        for group in ("G1", "G2", "G3"):
+            d.raw_fastq(group, count=600)
+            d.raw_fastq(group, order=OTHER_ORDER, wafer="400002", count=400)
+            d.starsolo(
+                group,
+                texts=run_texts(group)
+                | {
+                    "star/resolved_run.txt": resolved_run_text(
+                        group,
+                        library_id="raw",
+                        r1=[fastq(group), fastq(group, wafer="400002")],
+                        r2=[],
+                    )
+                },
+            )
+        s3 = d.s3()
+        data = gather_qa_data(
+            _make_ctx(
+                raw_assay="10x",
+                proj="proj",
+                listing_prefix=ORDER,
+                starsolo_input_search_roots=("s3://czi-novogene/proj",),
+            ),
+            s3,
+        )
+        for group in ("G1", "G2", "G3"):
+            located = data.starsolo_runs[group]["inputs"][fastq(group, wafer="400002")]
+            assert located["read_count"] == 400
+        project_listings = [c for c in s3.listing_calls if c[1] == "proj/"]
+        # Workers may race to the first listing, but never one listing per input.
+        assert 1 <= len(project_listings) <= 3

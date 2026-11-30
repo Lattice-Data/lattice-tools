@@ -1441,10 +1441,14 @@ def load_files_from_manifest(
         if is_s3_folder_marker(key):
             continue
 
-        # Separate into raw vs processed
-        if "/raw/" in key:
+        # Separate into raw vs processed, by whichever folder comes first in
+        # the key. STARsolo writes processed/starsolo/.../Solo.out/<feature>/raw/,
+        # which a plain '"/raw/" in key' test filed as a raw delivery file.
+        raw_at = key.find("/raw/")
+        proc_at = key.find("/processed/")
+        if raw_at != -1 and (proc_at == -1 or raw_at < proc_at):
             all_raw_files.append(key)
-        elif "/processed/" in key:
+        elif proc_at != -1:
             # Extract group name from path: .../GROUP/processed/...
             path_before_processed = key.split("/processed/")[0]
             group = path_before_processed.split("/")[-1]
