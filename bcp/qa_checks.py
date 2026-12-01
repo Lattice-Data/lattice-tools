@@ -1216,6 +1216,11 @@ def validate_processed_group(
                     f"CR ERROR: {group_name} create-bam is {bam} but should be true"
                 )
 
+    for tab_key in report.get("unreadable_alert_tabs", []):
+        errors.append(
+            f"CR WARNING: {group_name} {WEB_SUMMARY_ALERT_TABS[tab_key]} alerts "
+            f"not checked: {tab_key} in web_summary.html has no alerts list"
+        )
     for tab_key, modality in WEB_SUMMARY_ALERT_TABS.items():
         for a in report.get(tab_key.removesuffix("_tab") + "_alerts", []):
             alerts.append({"group": group_name, "modality": modality, **a})

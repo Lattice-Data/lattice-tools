@@ -889,6 +889,23 @@ class TestValidateProcessedGroup:
         }
         assert all(a["group"] == "G1" for a in result["alerts"])
 
+    def test_unreadable_alert_tab_is_a_warning(self):
+        """A tab parse_web_summ could not read alerts from is warned about, not fatal."""
+        report = {
+            "chem": "5p",
+            "extra": [],
+            "software": "cellranger-10.0.0",
+            "gex_alerts": [],
+            "unreadable_alert_tabs": ["antibody_tab"],
+        }
+        proc_files = ["proj/g/processed/cellranger/run/outs/config.csv"]
+        result = validate_processed_group("G1", proc_files, report, {})
+        assert (
+            "CR WARNING: G1 ADT alerts not checked: antibody_tab in "
+            "web_summary.html has no alerts list"
+        ) in result["errors"]
+        assert result["alerts"] == []
+
     def test_missing_expected_file(self):
         """When an expected outs file is missing, proc_missing is populated."""
         report = {

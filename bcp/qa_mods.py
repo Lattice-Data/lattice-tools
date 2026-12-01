@@ -642,8 +642,17 @@ def parse_web_summ(f):
             report["software"] = header_info["Pipeline Version"]
         for tab_key in WEB_SUMMARY_ALERT_TABS:
             tab = data["library"]["data"].get(tab_key)
-            if tab:
-                report[tab_key.removesuffix("_tab") + "_alerts"] = tab["alerts"]
+            if not tab:
+                continue
+            tab_alerts = tab.get("alerts")
+            if isinstance(tab_alerts, list):
+                report[tab_key.removesuffix("_tab") + "_alerts"] = tab_alerts
+            else:
+                # Cell Ranger writes a list here, empty when there are none.
+                # Anything else means the layout changed: record the tab so
+                # validate_processed_group warns, instead of stopping QA for
+                # the whole order.
+                report.setdefault("unreadable_alert_tabs", []).append(tab_key)
 
     if "summary" in data:
         report["gex_alerts"] = data["summary"]["alarms"]["alarms"]

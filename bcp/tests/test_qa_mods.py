@@ -1248,6 +1248,23 @@ class TestParseWebSumm:
             "hashtag_alerts",
         ):
             assert key not in report
+        assert "unreadable_alert_tabs" not in report
+
+    def test_multi_tab_without_alerts_list_is_recorded(self, tmp_path):
+        """A populated tab with no alerts list, or a null one, is recorded, not fatal."""
+        path = self._write_multi_summary(
+            tmp_path,
+            {
+                "vdj_t_tab": {"content": {}},
+                "antibody_tab": {"content": {}, "alerts": None},
+                "hashtag_tab": {"content": {}, "alerts": [{"id": "h1"}]},
+            },
+        )
+        report = parse_web_summ(path)
+        assert report["unreadable_alert_tabs"] == ["vdj_t_tab", "antibody_tab"]
+        assert "vdj_t_alerts" not in report
+        assert "antibody_alerts" not in report
+        assert report["hashtag_alerts"] == [{"id": "h1"}]
 
     def test_no_embedded_json_raises(self, tmp_path):
         path = tmp_path / "web_summary.html"
