@@ -921,6 +921,65 @@ class TestValidateProcessedGroup:
         # Existing columns keep their place; the new ones follow modality.
         assert list(result["alerts"][0])[:4] == ["group", "modality", "scope", "sample"]
 
+    def test_alert_fields_cannot_replace_qa_columns(self):
+        """An alert field named like one of QA's columns does not overwrite it."""
+        clash = {
+            "group": "G9",
+            "modality": "X",
+            "scope": "library",
+            "sample": "OTHER",
+            "title": "t",
+        }
+        report = {
+            "chem": "5p",
+            "extra": [],
+            "software": "cellranger-10.0.0",
+            "gex_alerts": [dict(clash)],
+            "per_sample": [
+                {"sample": "S1", "alerts": [dict(clash)], "unreadable_tabs": []}
+            ],
+        }
+        proc_files = ["proj/g/processed/cellranger/run/outs/config.csv"]
+        result = validate_processed_group("G1", proc_files, report, {})
+        assert result["alerts"] == [
+            {
+                "group": "G1",
+                "modality": "GEX",
+                "scope": "library",
+                "sample": "",
+                "title": "t",
+            },
+            {
+                "group": "G1",
+                "modality": "X",
+                "scope": "sample",
+                "sample": "S1",
+                "title": "t",
+            },
+        ]
+
+    def test_unknown_sample_tab_and_per_sample_error_are_warnings(self):
+        report = {
+            "chem": "5p",
+            "extra": [],
+            "software": "cellranger-10.0.0",
+            "gex_alerts": [],
+            "per_sample_error": "AttributeError('x')",
+            "per_sample": [
+                {"sample": "", "alerts": [], "unreadable_tabs": ["new_thing_tab"]}
+            ],
+        }
+        proc_files = ["proj/g/processed/cellranger/run/outs/config.csv"]
+        result = validate_processed_group("G1", proc_files, report, {})
+        assert (
+            "CR WARNING: G1 sample alerts not checked: per_sample in "
+            "web_summary.html could not be read (AttributeError('x'))"
+        ) in result["errors"]
+        assert (
+            "CR WARNING: G1 sample (no id) new_thing_tab alerts not checked: "
+            "new_thing_tab in web_summary.html is not a tab QA knows"
+        ) in result["errors"]
+
     def test_unreadable_sample_alert_tab_is_a_warning(self):
         """A sample tab with no alerts list is warned about, not fatal."""
         report = {

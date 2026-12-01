@@ -4,6 +4,7 @@ QA parsing helpers. Constants live in qa_constants; re-exported here for backwar
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import tempfile
@@ -610,30 +611,42 @@ def _parse_sample_alerts(data):
     Returns one dict per entry of data["per_sample"]:
       sample           sample id ("" when the JSON gives none)
       alerts           alert dicts, each with its "modality" label added
-      unreadable_tabs  tabs that have data but no alerts list
+      unreadable_tabs  tabs whose alerts could not be read: a known tab that
+                       has data but no alerts list, or a tab QA does not know
     """
     samples = []
     for entry in data.get("per_sample") or []:
-        sample_data = (entry or {}).get("data") or {}
+        sample_data = entry.get("data") or {}
         # 10.x keeps the id at data["id"]; 9.0.1 keeps it in header_info.
-        sample_id = (
-            sample_data.get("id")
-            or (sample_data.get("header_info") or {}).get("Sample ID")
-            or ""
-        )
-        sample = {"sample": sample_id, "alerts": [], "unreadable_tabs": []}
-        for tab_key, modality in WEB_SUMMARY_SAMPLE_ALERT_TABS.items():
-            tab = sample_data.get(tab_key)
-            if not tab:
+        sample_id = sample_data.get("id")
+        if sample_id in (None, ""):
+            sample_id = (sample_data.get("header_info") or {}).get("Sample ID")
+        sample = {
+            "sample": "" if sample_id is None else str(sample_id),
+            "alerts": [],
+            "unreadable_tabs": [],
+        }
+        for tab_key, value in sample_data.items():
+            if not tab_key.endswith(("_tab", "_tabs")) or not value:
                 continue
-            tab_alerts = tab.get("alerts")
-            if isinstance(tab_alerts, list):
-                sample["alerts"].extend({"modality": modality, **a} for a in tab_alerts)
-            else:
-                # Cell Ranger writes a list here, empty when there are none.
-                # Anything else means the layout changed: record the tab so
-                # validate_processed_group warns, instead of stopping QA.
+            modality = WEB_SUMMARY_SAMPLE_ALERT_TABS.get(tab_key)
+            if modality is None:
+                # A tab Cell Ranger added that QA does not list yet. Record it
+                # so validate_processed_group warns, instead of its alerts
+                # being dropped unseen.
                 sample["unreadable_tabs"].append(tab_key)
+                continue
+            # cell_annotation_tabs (10.1.0) is a list of tabs; the rest hold one.
+            tabs = value if isinstance(value, list) else [value]
+            for tab in tabs:
+                if not tab:
+                    continue
+                tab_alerts = _tab_alerts(tab)
+                if tab_alerts is None:
+                    if tab_key not in sample["unreadable_tabs"]:
+                        sample["unreadable_tabs"].append(tab_key)
+                    continue
+                sample["alerts"].extend({**a, "modality": modality} for a in tab_alerts)
         samples.append(sample)
     return samples
 
@@ -645,21 +658,33 @@ def merge_web_summary_reports(reports):
     A 9.0.1 multi run writes one web summary per sample, each repeating the
     same library section and holding its own sample. The first report supplies
     the run metadata and the library-level alerts, so those are counted once
-    per group; the others add only their samples. A sample id already seen is
-    skipped, in case one file lists every sample.
+    per group; the others add only their samples. A sample id that appears
+    more than once (one file listing every sample) is reported once, keeping
+    every distinct alert from each copy. The inputs are not modified.
     """
     if not reports:
         return {}
-    merged = dict(reports[0])
+    merged = copy.deepcopy(reports[0])
     samples = []
-    seen = set()
+    by_id = {}
     for report in reports:
+        if "per_sample_error" in report:
+            merged.setdefault("per_sample_error", report["per_sample_error"])
         for sample in report.get("per_sample", []):
             sample_id = sample["sample"]
-            if sample_id and sample_id in seen:
+            kept = by_id.get(sample_id) if sample_id else None
+            if kept is None:
+                # Without an id two entries can only be told apart by content.
+                if not sample_id and sample in samples:
+                    continue
+                kept = copy.deepcopy(sample)
+                samples.append(kept)
+                if sample_id:
+                    by_id[sample_id] = kept
                 continue
-            seen.add(sample_id)
-            samples.append(sample)
+            for key in ("alerts", "unreadable_tabs"):
+                kept[key].extend(x for x in sample[key] if x not in kept[key])
+    merged.pop("per_sample", None)
     if samples:
         merged["per_sample"] = samples
     return merged
@@ -774,9 +799,16 @@ def parse_web_summ(f):
     if "summary" in data:
         report["gex_alerts"] = data["summary"]["alarms"]["alarms"]
 
-    samples = _parse_sample_alerts(data)
-    if samples:
-        report["per_sample"] = samples
+    # Sample-level alerts were not read before TOOLS-401, so a per_sample
+    # section in a shape QA does not expect must not stop QA for the order:
+    # record it and let validate_processed_group warn.
+    try:
+        samples = _parse_sample_alerts(data)
+    except Exception as exc:
+        report["per_sample_error"] = repr(exc)
+    else:
+        if samples:
+            report["per_sample"] = samples
 
     # Some web summaries give the bare version ("10.1.0", seen on 10.1.0
     # `count` runs) where others give "cellranger-10.1.0". QA compares against

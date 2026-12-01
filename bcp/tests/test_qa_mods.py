@@ -1531,6 +1531,100 @@ class TestParseWebSummSampleAlerts:
         assert sample["unreadable_tabs"] == ["gex_tab", "antibody_tab"]
         assert sample["alerts"] == [{"modality": "CRI", "id": "c"}]
 
+    def test_10_1_0_cell_annotation_tabs_list(self, tmp_path):
+        """10.1.0 writes cell_annotation_tabs, a list of tabs, some null."""
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [
+                {
+                    "data": {
+                        "id": "S1",
+                        "cell_annotation_tabs": [
+                            {"alerts": [{"title": "Cell annotation failed"}]},
+                            None,
+                            {"alerts": [{"title": "second"}]},
+                        ],
+                    }
+                }
+            ],
+        )
+        sample = parse_web_summ(path)["per_sample"][0]
+        assert sample["alerts"] == [
+            {"modality": "CellAnnotate", "title": "Cell annotation failed"},
+            {"modality": "CellAnnotate", "title": "second"},
+        ]
+        assert sample["unreadable_tabs"] == []
+
+    def test_unknown_sample_tab_is_recorded(self, tmp_path):
+        """A sample tab QA does not list is recorded, not dropped unseen."""
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [
+                {
+                    "data": {
+                        "id": "S1",
+                        "new_thing_tab": {"alerts": [{"title": "x"}]},
+                        "other_tab": None,
+                    }
+                }
+            ],
+        )
+        sample = parse_web_summ(path)["per_sample"][0]
+        assert sample["unreadable_tabs"] == ["new_thing_tab"]
+        assert sample["alerts"] == []
+
+    @pytest.mark.parametrize(
+        "tab",
+        [
+            ["not", "a", "tab"],
+            "text",
+            True,
+            {"alerts": [None]},
+            {"alerts": ["text"]},
+            {"alerts": {"title": "x"}},
+        ],
+    )
+    def test_tab_in_unexpected_shape_is_recorded(self, tmp_path, tab):
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [{"data": {"id": "S1", "gex_tab": tab}}],
+        )
+        sample = parse_web_summ(path)["per_sample"][0]
+        assert sample["unreadable_tabs"] == ["gex_tab"]
+        assert sample["alerts"] == []
+
+    @pytest.mark.parametrize(
+        "per_sample",
+        [
+            {"data": {}},
+            ["text"],
+            [{"data": ["x"]}],
+            [{"data": {"header_info": "text", "gex_tab": {"alerts": []}}}],
+        ],
+    )
+    def test_unexpected_per_sample_shape_does_not_raise(self, tmp_path, per_sample):
+        """A per_sample section QA cannot walk is recorded; the rest still parses."""
+        path = _write_multi_web_summary(tmp_path / "web_summary.html", per_sample)
+        report = parse_web_summ(path)
+        assert report["per_sample_error"]
+        assert "per_sample" not in report
+        assert report["software"] == "cellranger-10.0.0"
+
+    def test_sample_id_is_always_a_string(self, tmp_path):
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [{"data": {"id": 0}}, {"data": {"id": ["a"]}}, {"data": {}}],
+        )
+        samples = parse_web_summ(path)["per_sample"]
+        assert [s["sample"] for s in samples] == ["0", "['a']", ""]
+
+    def test_alert_field_cannot_replace_modality(self, tmp_path):
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [{"data": {"id": "S1", "gex_tab": {"alerts": [{"modality": "X"}]}}}],
+        )
+        assert parse_web_summ(path)["per_sample"][0]["alerts"] == [{"modality": "GEX"}]
+
     def test_no_per_sample_adds_no_key(self):
         """The count-style web summary has no per_sample section."""
         path = os.path.join(QA_FIXTURES_DIR, "web_summary.html")
@@ -1554,7 +1648,7 @@ class TestParseWebSummSampleAlerts:
         # cell_annotation_tab (sample level only) is not dropped unseen.
         tab_keys = {k for k in data["per_sample"][0]["data"] if k.endswith("_tab")}
         assert "cell_annotation_tab" in tab_keys
-        assert tab_keys == set(WEB_SUMMARY_SAMPLE_ALERT_TABS)
+        assert tab_keys <= set(WEB_SUMMARY_SAMPLE_ALERT_TABS)
 
     def test_10_x_fixture_sample_id(self):
         """10.x keeps the sample id at data["id"]."""
@@ -1623,7 +1717,69 @@ class TestMergeWebSummaryReports:
             for i in range(2)
         ]
         merged = merge_web_summary_reports(reports)
-        assert [s["sample"] for s in merged["per_sample"]] == ["S1", "S2"]
+        assert merged["per_sample"] == reports[0]["per_sample"]
+
+    def test_repeated_sample_keeps_every_distinct_alert(self):
+        """A later copy of a sample adds what the first copy lacked, once."""
+        first = {
+            "software": "cellranger-10.0.0",
+            "per_sample": [
+                {"sample": "S", "alerts": [{"title": "a"}], "unreadable_tabs": []}
+            ],
+        }
+        second = {
+            "per_sample": [
+                {
+                    "sample": "S",
+                    "alerts": [{"title": "a"}, {"title": "b"}],
+                    "unreadable_tabs": ["crispr_tab"],
+                },
+                {"sample": "S", "alerts": [{"title": "c"}], "unreadable_tabs": []},
+            ],
+        }
+        merged = merge_web_summary_reports([first, second])
+        assert merged["per_sample"] == [
+            {
+                "sample": "S",
+                "alerts": [{"title": "a"}, {"title": "b"}, {"title": "c"}],
+                "unreadable_tabs": ["crispr_tab"],
+            }
+        ]
+
+    def test_samples_without_id(self):
+        """No id: identical entries collapse, different ones are both kept."""
+        one = {"sample": "", "alerts": [{"title": "a"}], "unreadable_tabs": []}
+        two = {"sample": "", "alerts": [{"title": "b"}], "unreadable_tabs": []}
+        merged = merge_web_summary_reports(
+            [{"per_sample": [one, two]}, {"per_sample": [one]}]
+        )
+        assert merged["per_sample"] == [one, two]
+
+    def test_per_sample_error_from_any_file_is_kept(self):
+        merged = merge_web_summary_reports(
+            [{"software": "x"}, {"per_sample_error": "TypeError('bad')"}]
+        )
+        assert merged["per_sample_error"] == "TypeError('bad')"
+
+    def test_merged_report_shares_nothing_with_inputs(self):
+        reports = [
+            {
+                "extra": ["CRISPR"],
+                "gex_alerts": [{"title": "lib"}],
+                "per_sample": [{"sample": "S", "alerts": [], "unreadable_tabs": []}],
+            },
+            {
+                "per_sample": [
+                    {"sample": "S", "alerts": [{"title": "a"}], "unreadable_tabs": []}
+                ]
+            },
+        ]
+        merged = merge_web_summary_reports(reports)
+        merged["extra"].append("ZZ")
+        merged["gex_alerts"][0]["title"] = "changed"
+        assert reports[0]["extra"] == ["CRISPR"]
+        assert reports[0]["gex_alerts"] == [{"title": "lib"}]
+        assert reports[0]["per_sample"][0]["alerts"] == []
 
     def test_inputs_not_modified(self, tmp_path):
         reports = [
