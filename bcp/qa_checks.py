@@ -28,6 +28,7 @@ from qa_constants import (
     SCALE_WORKFLOW_REQUIRED_PARAMS,
     SEAHUB_TRIM_TO_BARE_SUFFIX,
     SEAHUB_BARE_OPTIONAL,
+    WEB_SUMMARY_ALERT_TABS,
 )
 from qa_mods import (
     cellranger_expected,
@@ -1215,12 +1216,29 @@ def validate_processed_group(
                     f"CR ERROR: {group_name} create-bam is {bam} but should be true"
                 )
 
-    for a in report.get("gex_alerts", []):
-        alert = {"group": group_name, "modality": "GEX", **a}
-        alerts.append(alert)
-    for a in report.get("crispr_alerts", []):
-        alert = {"group": group_name, "modality": "CRI", **a}
-        alerts.append(alert)
+    for tab_key in report.get("unreadable_alert_tabs", []):
+        errors.append(
+            f"CR WARNING: {group_name} {WEB_SUMMARY_ALERT_TABS[tab_key]} alerts "
+            f"not checked: {tab_key} in web_summary.html has no alerts list"
+        )
+    for tab_key, modality in WEB_SUMMARY_ALERT_TABS.items():
+        for a in report.get(tab_key.removesuffix("_tab") + "_alerts", []):
+            alerts.append({"group": group_name, "modality": modality, **a})
+    # Tabs not in WEB_SUMMARY_ALERT_TABS (e.g. added by a newer Cell Ranger):
+    # report their alerts under the raw tab key and warn so the tab gets listed.
+    for tab_key, tab_alerts in report.get("unknown_alert_tabs", {}).items():
+        if tab_alerts is None:
+            errors.append(
+                f"CR WARNING: {group_name} unknown web summary tab {tab_key}: "
+                "alerts not checked"
+            )
+            continue
+        errors.append(
+            f"CR WARNING: {group_name} unknown web summary tab {tab_key}: "
+            "add it to WEB_SUMMARY_ALERT_TABS"
+        )
+        for a in tab_alerts:
+            alerts.append({"group": group_name, "modality": tab_key, **a})
 
     if sub == "multi" and software in cellranger_expected:
         if chem == "flex":

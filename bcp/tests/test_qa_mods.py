@@ -31,6 +31,7 @@ from qa_mods import (
     resolve_qa_run_context,
     is_s3_folder_marker,
 )
+from qa_constants import WEB_SUMMARY_ALERT_TABS
 
 
 FIXTURES_DIR = os.path.join(os.path.dirname(__file__), "fixtures")
@@ -988,6 +989,9 @@ class TestParseWebSumm:
       web_summary.html    — cellranger 9.0.1 count, 3' chemistry, no CRISPR
       web_summary-2.html  — cellranger 9.0.1 multi, 5' chemistry, CRISPR + CellAnnotate
       web_summary-10.html — cellranger 10.0.0 multi, Flex, CRISPR + multiplexing
+      web_summary-10.1-multi-vdj-hto.html — cellranger 10.1.0 multi, 5', VDJ-T +
+                            VDJ-B + Antibody + Hashtag; trimmed and sanitized,
+                            library tab alerts verbatim
       web_summary-1.html  — Multiome (ARC) format — NOT supported (raises KeyError)
     """
 
@@ -1177,6 +1181,198 @@ class TestParseWebSumm:
     def test_prefixed_version_left_alone(self, tmp_path):
         path = self._write_count_summary(tmp_path, "cellranger-10.1.0")
         assert parse_web_summ(path)["software"] == "cellranger-10.1.0"
+
+    # --- multi library tabs with alerts (synthetic) ---
+
+    @staticmethod
+    def _write_multi_summary(tmp_path, tabs):
+        import json
+
+        data = {
+            "sample": {"subcommand": "multi"},
+            "library": {
+                "data": {
+                    "header_info": {"Pipeline Version": "cellranger-10.0.0"},
+                    "gex_tab": {
+                        "content": {
+                            "parameters_table": {
+                                "rows": [
+                                    ["Chemistry", "Single Cell 5' R2-only v3"],
+                                    ["Include Introns", "true"],
+                                    ["Transcriptome", "GRCh38-BCP-v48"],
+                                ]
+                            }
+                        },
+                        "alerts": [{"id": "gex1"}],
+                    },
+                    **tabs,
+                }
+            },
+        }
+        path = tmp_path / "web_summary.html"
+        path.write_text(
+            f"<html><script>const data = {json.dumps(data)}</script></html>"
+        )
+        return str(path)
+
+    def test_multi_tab_alerts_are_parsed(self, tmp_path):
+        """Every non-GEX library tab's alerts get their own report key."""
+        tabs = {
+            "vdj_t_tab": "vdj_t_alerts",
+            "vdj_t_gd_tab": "vdj_t_gd_alerts",
+            "vdj_b_tab": "vdj_b_alerts",
+            "antibody_tab": "antibody_alerts",
+            "antigen_tab": "antigen_alerts",
+            "custom_feature_tab": "custom_feature_alerts",
+            "cmo_tab": "cmo_alerts",
+            "hashtag_tab": "hashtag_alerts",
+        }
+        path = self._write_multi_summary(
+            tmp_path,
+            {tab: {"content": {}, "alerts": [{"id": tab}]} for tab in tabs},
+        )
+        report = parse_web_summ(path)
+        assert report["gex_alerts"] == [{"id": "gex1"}]
+        for tab, key in tabs.items():
+            assert report[key] == [{"id": tab}]
+
+    def test_every_library_tab_in_fixture_is_listed(self):
+        """
+        The list covers every library tab in the 9.0.1 fixture. This fixture never
+        changes, so it cannot catch a tab a newer Cell Ranger adds: that case is
+        handled at run time by unknown_alert_tabs (see the unlisted-tab test).
+        """
+        import json
+
+        path = os.path.join(QA_FIXTURES_DIR, "web_summary-2.html")
+        text = open(path).read()
+        marker = "const data = "
+        data, _ = json.JSONDecoder().raw_decode(text, text.find(marker) + len(marker))
+        tab_keys = {k for k in data["library"]["data"] if k.endswith("_tab")}
+        assert tab_keys == set(WEB_SUMMARY_ALERT_TABS)
+
+    def test_multi_absent_tabs_have_no_alert_keys(self, tmp_path):
+        """Tabs the run did not produce are null in the JSON and add no key."""
+        path = self._write_multi_summary(
+            tmp_path,
+            {
+                "vdj_t_tab": None,
+                "vdj_b_tab": None,
+                "antibody_tab": None,
+                "hashtag_tab": None,
+            },
+        )
+        report = parse_web_summ(path)
+        for key in (
+            "vdj_t_alerts",
+            "vdj_b_alerts",
+            "antibody_alerts",
+            "hashtag_alerts",
+        ):
+            assert key not in report
+        assert "unreadable_alert_tabs" not in report
+
+    def test_multi_tab_without_alerts_list_is_recorded(self, tmp_path):
+        """A populated tab with no alerts list, or a null one, is recorded, not fatal."""
+        path = self._write_multi_summary(
+            tmp_path,
+            {
+                "vdj_t_tab": {"content": {}},
+                "antibody_tab": {"content": {}, "alerts": None},
+                "hashtag_tab": {"content": {}, "alerts": [{"id": "h1"}]},
+            },
+        )
+        report = parse_web_summ(path)
+        assert report["unreadable_alert_tabs"] == ["vdj_t_tab", "antibody_tab"]
+        assert "vdj_t_alerts" not in report
+        assert "antibody_alerts" not in report
+        assert report["hashtag_alerts"] == [{"id": "h1"}]
+
+    def test_tab_with_bad_shape_is_recorded(self, tmp_path):
+        """A tab that is not a dict, or whose alerts hold a non-dict, is recorded."""
+        path = self._write_multi_summary(
+            tmp_path,
+            {
+                "vdj_t_tab": [1, 2],
+                "antibody_tab": {"content": {}, "alerts": [{"id": "a1"}, "oops"]},
+                "odd_tab": {"content": {}, "alerts": ["oops"]},
+            },
+        )
+        report = parse_web_summ(path)
+        assert report["unreadable_alert_tabs"] == ["vdj_t_tab", "antibody_tab"]
+        assert "antibody_alerts" not in report
+        assert report["unknown_alert_tabs"] == {"odd_tab": None}
+
+    def test_unlisted_tab_alerts_are_kept(self, tmp_path):
+        """A *_tab key not in WEB_SUMMARY_ALERT_TABS keeps its alerts, or None."""
+        error_alert = {"level": "ERROR", "title": "New tab problem"}
+        path = self._write_multi_summary(
+            tmp_path,
+            {
+                "new_feature_tab": {"content": {}, "alerts": [error_alert]},
+                "odd_tab": {"content": {}},
+                "absent_tab": None,
+                "header_info": {"Pipeline Version": "cellranger-10.0.0"},
+            },
+        )
+        report = parse_web_summ(path)
+        assert report["unknown_alert_tabs"] == {
+            "new_feature_tab": [error_alert],
+            "odd_tab": None,
+        }
+
+    def test_listed_tabs_are_not_unknown(self):
+        """Real web summaries give no unknown tabs."""
+        for name in (
+            "web_summary-2.html",
+            "web_summary-10.html",
+            "web_summary-10.1-multi-vdj-hto.html",
+        ):
+            report = parse_web_summ(os.path.join(QA_FIXTURES_DIR, name))
+            assert "unknown_alert_tabs" not in report
+            assert "unreadable_alert_tabs" not in report
+
+    # --- cellranger 10.1.0 multi, VDJ + Antibody + Hashtag (real, trimmed) ---
+
+    def test_cr10_1_multi_vdj_hto_tab_alerts(self):
+        """Real populated VDJ-T, VDJ-B, Antibody and Hashtag tabs parse to lists."""
+        path = os.path.join(QA_FIXTURES_DIR, "web_summary-10.1-multi-vdj-hto.html")
+        report = parse_web_summ(path)
+        assert report["gex_alerts"] == []
+        assert report["vdj_t_alerts"] == []
+        assert report["vdj_b_alerts"] == []
+        assert [a["title"] for a in report["antibody_alerts"]] == [
+            "High Fraction of Antibody Reads in Aggregate Barcodes"
+        ]
+        assert [a["title"] for a in report["hashtag_alerts"]] == [
+            "Multiplexing tag used is from a third-party other than 10x Genomics"
+        ]
+
+    def test_cr10_1_multi_vdj_hto_run_settings(self):
+        path = os.path.join(QA_FIXTURES_DIR, "web_summary-10.1-multi-vdj-hto.html")
+        report = parse_web_summ(path)
+        assert report["software"] == "cellranger-10.1.0"
+        assert report["chem"] == "5p"
+        assert report["multiplex"] is True
+        assert report["extra"] == ["Antibody", "CellAnnotate"]
+        assert "sub" not in report
+
+    def test_cr10_1_multi_vdj_hto_alerts_reach_the_alerts_table(self):
+        """End to end: the real alerts come out labelled ADT and HTO, no warnings."""
+        from qa_checks import validate_processed_group
+
+        path = os.path.join(QA_FIXTURES_DIR, "web_summary-10.1-multi-vdj-hto.html")
+        result = validate_processed_group(
+            "G1",
+            ["proj/G1/processed/cellranger/run/outs/config.csv"],
+            parse_web_summ(path),
+            {},
+        )
+        assert [(a["modality"], a["level"]) for a in result["alerts"]] == [
+            ("ADT", "WARN"),
+            ("HTO", "WARN"),
+        ]
+        assert not [e for e in result["errors"] if "WARNING" in e]
 
     def test_no_embedded_json_raises(self, tmp_path):
         path = tmp_path / "web_summary.html"

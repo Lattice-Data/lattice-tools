@@ -867,6 +867,83 @@ class TestValidateProcessedGroup:
         assert gex_alert["group"] == "G1"
         assert cri_alert["group"] == "G1"
 
+    def test_vdj_antibody_hashtag_alerts_populated(self):
+        """VDJ-T, VDJ-B, Antibody and Hashtag tab alerts get their own modality."""
+        report = {
+            "chem": "5p",
+            "extra": ["Antibody"],
+            "software": "cellranger-10.0.0",
+            "gex_alerts": [],
+            "vdj_t_alerts": [{"id": "t1"}],
+            "vdj_b_alerts": [{"id": "b1"}],
+            "antibody_alerts": [{"id": "a1"}],
+            "hashtag_alerts": [{"id": "h1"}],
+            "vdj_t_gd_alerts": [{"id": "gd1"}],
+            "antigen_alerts": [{"id": "ag1"}],
+            "custom_feature_alerts": [{"id": "cu1"}],
+            "cmo_alerts": [{"id": "cmo1"}],
+        }
+        proc_files = ["proj/g/processed/cellranger/run/outs/config.csv"]
+        result = validate_processed_group("G1", proc_files, report, {})
+        assert {(a["modality"], a["id"]) for a in result["alerts"]} == {
+            ("VDJ-T", "t1"),
+            ("VDJ-B", "b1"),
+            ("ADT", "a1"),
+            ("HTO", "h1"),
+            ("VDJ-T-GD", "gd1"),
+            ("Antigen", "ag1"),
+            ("Custom", "cu1"),
+            ("CMO", "cmo1"),
+        }
+        assert all(a["group"] == "G1" for a in result["alerts"])
+
+    def test_unreadable_alert_tab_is_a_warning(self):
+        """A tab parse_web_summ could not read alerts from is warned about, not fatal."""
+        report = {
+            "chem": "5p",
+            "extra": [],
+            "software": "cellranger-10.0.0",
+            "gex_alerts": [],
+            "unreadable_alert_tabs": ["antibody_tab"],
+        }
+        proc_files = ["proj/g/processed/cellranger/run/outs/config.csv"]
+        result = validate_processed_group("G1", proc_files, report, {})
+        assert (
+            "CR WARNING: G1 ADT alerts not checked: antibody_tab in "
+            "web_summary.html has no alerts list"
+        ) in result["errors"]
+        assert result["alerts"] == []
+
+    def test_unknown_tab_alerts_reported_with_warning(self):
+        """An unlisted tab's alerts are reported under its key, with a warning."""
+        report = {
+            "chem": "5p",
+            "extra": [],
+            "software": "cellranger-10.0.0",
+            "gex_alerts": [],
+            "unknown_alert_tabs": {
+                "new_feature_tab": [{"level": "ERROR", "title": "New tab problem"}],
+                "odd_tab": None,
+            },
+        }
+        proc_files = ["proj/g/processed/cellranger/run/outs/config.csv"]
+        result = validate_processed_group("G1", proc_files, report, {})
+        assert result["alerts"] == [
+            {
+                "group": "G1",
+                "modality": "new_feature_tab",
+                "level": "ERROR",
+                "title": "New tab problem",
+            }
+        ]
+        assert (
+            "CR WARNING: G1 unknown web summary tab new_feature_tab: "
+            "add it to WEB_SUMMARY_ALERT_TABS"
+        ) in result["errors"]
+        assert (
+            "CR WARNING: G1 unknown web summary tab odd_tab: alerts not checked"
+        ) in result["errors"]
+
     def test_missing_expected_file(self):
         """When an expected outs file is missing, proc_missing is populated."""
         report = {
