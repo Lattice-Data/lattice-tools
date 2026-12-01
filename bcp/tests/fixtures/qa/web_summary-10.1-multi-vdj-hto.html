@@ -1,0 +1,78 @@
+<!-- Trimmed from a real Cell Ranger 10.1.0 multi web summary (GEX, VDJ-T,
+     VDJ-B, Antibody, Hashtag). Library tab alerts are verbatim; tab content
+     is emptied except the GEX parameters table, and identifiers are
+     replaced with stand-ins. -->
+<html><body><script type="text/javascript">
+const data = {
+ "page_title": "G1 - ",
+ "pipeline_version": "10.1.0",
+ "library": {
+  "data": {
+   "id": "G1",
+   "description": "",
+   "gex_tab": {
+    "content": {
+     "parameters_table": {
+      "rows": [
+       [
+        "Chemistry",
+        "Single Cell 5' R2-only v3"
+       ],
+       [
+        "Reference Path",
+        "/path/to/reference"
+       ],
+       [
+        "Transcriptome",
+        "GRCh38-BCP-v48"
+       ],
+       [
+        "Include Introns",
+        "true"
+       ]
+      ]
+     }
+    },
+    "alerts": []
+   },
+   "vdj_t_tab": {
+    "content": {},
+    "alerts": []
+   },
+   "vdj_b_tab": {
+    "content": {},
+    "alerts": []
+   },
+   "antibody_tab": {
+    "content": {},
+    "alerts": [
+     {
+      "level": "WARN",
+      "title": "High Fraction of Antibody Reads in Aggregate Barcodes",
+      "formatted_value": "5.7%",
+      "message": "Ideal < 5%. A high fraction of antibody reads were found to belong to barcodes identified as antibody aggregates and were removed from the final matrix."
+     }
+    ]
+   },
+   "hashtag_tab": {
+    "content": {},
+    "alerts": [
+     {
+      "level": "WARN",
+      "title": "Multiplexing tag used is from a third-party other than 10x Genomics",
+      "formatted_value": "",
+      "message": "Multiplexing performance from unsupported tags and protocols cannot be guaranteed. Limited in-house testing has been done, so edge cases might not be caught, and troubleshooting assistance will be limited. This alert is expected if you are analyzing cell hashing data with Cell Ranger, but does not necessarily imply that there was a problem in data or analysis pipeline."
+     }
+    ]
+   }
+  }
+ },
+ "experimental_design": {
+  "csv": "[gene-expression]\nreference,/path/to/reference\nchemistry,auto\ninclude-introns,true\nno-secondary,false\nenable-tsne,false\ncreate-bam,true\ncheck-library-compatibility,false\ntenx-cloud-token-path,/path/to/tenx_cloud_token.txt\ncell-annotation-model,auto\nskip-cell-annotation,false\n\n[feature]\nreference,/path/to/feature_reference.csv\n\n[vdj]\nreference,/path/to/refdata-cellranger-vdj-GRCh38-alts-ensembl-7.1.0\n\n[libraries]\nfastq_id,fastqs,lanes,feature_types,subsample_rate\nFC0000000_G1_TCR,/path/to/fastqs,any,VDJ-T,\nFC0000000_G1_BCR,/path/to/fastqs,any,VDJ-B,\nFC0000000_G1_GEX,/path/to/fastqs,any,Gene Expression,\nFC0000000_G1_GEX,/path/to/fastqs,any,Gene Expression,\nFC0000000_G1_ADT_HTO,/path/to/fastqs,any,Antibody Capture,\nFC0000000_G1_GEX,/path/to/fastqs,any,Gene Expression,\nFC0000000_G1_GEX,/path/to/fastqs,any,Gene Expression,\n\n[samples]\nsample_id,hashtag_ids,description\nsample_1,HTO1,\nsample_2,HTO2,\nsample_3,HTO3,\nsample_4,HTO4,\nsample_5,HTO5,\nsample_6,HTO6,\nsample_7,HTO7,\nsample_8,HTO8,\n\n",
+  "multiplexing_method": "Hashtag",
+  "is_rtl": false,
+  "is_barnyard": false,
+  "include_introns": true
+ }
+}
+</script></body></html>

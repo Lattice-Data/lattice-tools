@@ -989,6 +989,9 @@ class TestParseWebSumm:
       web_summary.html    — cellranger 9.0.1 count, 3' chemistry, no CRISPR
       web_summary-2.html  — cellranger 9.0.1 multi, 5' chemistry, CRISPR + CellAnnotate
       web_summary-10.html — cellranger 10.0.0 multi, Flex, CRISPR + multiplexing
+      web_summary-10.1-multi-vdj-hto.html — cellranger 10.1.0 multi, 5', VDJ-T +
+                            VDJ-B + Antibody + Hashtag; trimmed and sanitized,
+                            library tab alerts verbatim
       web_summary-1.html  — Multiome (ARC) format — NOT supported (raises KeyError)
     """
 
@@ -1320,9 +1323,56 @@ class TestParseWebSumm:
 
     def test_listed_tabs_are_not_unknown(self):
         """Real web summaries give no unknown tabs."""
-        for name in ("web_summary-2.html", "web_summary-10.html"):
+        for name in (
+            "web_summary-2.html",
+            "web_summary-10.html",
+            "web_summary-10.1-multi-vdj-hto.html",
+        ):
             report = parse_web_summ(os.path.join(QA_FIXTURES_DIR, name))
             assert "unknown_alert_tabs" not in report
+            assert "unreadable_alert_tabs" not in report
+
+    # --- cellranger 10.1.0 multi, VDJ + Antibody + Hashtag (real, trimmed) ---
+
+    def test_cr10_1_multi_vdj_hto_tab_alerts(self):
+        """Real populated VDJ-T, VDJ-B, Antibody and Hashtag tabs parse to lists."""
+        path = os.path.join(QA_FIXTURES_DIR, "web_summary-10.1-multi-vdj-hto.html")
+        report = parse_web_summ(path)
+        assert report["gex_alerts"] == []
+        assert report["vdj_t_alerts"] == []
+        assert report["vdj_b_alerts"] == []
+        assert [a["title"] for a in report["antibody_alerts"]] == [
+            "High Fraction of Antibody Reads in Aggregate Barcodes"
+        ]
+        assert [a["title"] for a in report["hashtag_alerts"]] == [
+            "Multiplexing tag used is from a third-party other than 10x Genomics"
+        ]
+
+    def test_cr10_1_multi_vdj_hto_run_settings(self):
+        path = os.path.join(QA_FIXTURES_DIR, "web_summary-10.1-multi-vdj-hto.html")
+        report = parse_web_summ(path)
+        assert report["software"] == "cellranger-10.1.0"
+        assert report["chem"] == "5p"
+        assert report["multiplex"] is True
+        assert report["extra"] == ["Antibody", "CellAnnotate"]
+        assert "sub" not in report
+
+    def test_cr10_1_multi_vdj_hto_alerts_reach_the_alerts_table(self):
+        """End to end: the real alerts come out labelled ADT and HTO, no warnings."""
+        from qa_checks import validate_processed_group
+
+        path = os.path.join(QA_FIXTURES_DIR, "web_summary-10.1-multi-vdj-hto.html")
+        result = validate_processed_group(
+            "G1",
+            ["proj/G1/processed/cellranger/run/outs/config.csv"],
+            parse_web_summ(path),
+            {},
+        )
+        assert [(a["modality"], a["level"]) for a in result["alerts"]] == [
+            ("ADT", "WARN"),
+            ("HTO", "WARN"),
+        ]
+        assert not [e for e in result["errors"] if "WARNING" in e]
 
     def test_no_embedded_json_raises(self, tmp_path):
         path = tmp_path / "web_summary.html"
