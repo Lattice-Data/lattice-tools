@@ -1242,15 +1242,16 @@ def validate_processed_group(
         )
         sub = ""
 
-    # A `multi` run with no Gene Expression library has no chemistry, reference
-    # or include-introns to check, and what such a run should deliver is not
-    # defined, so those checks and the expected-files check are skipped.
+    # A `multi` run with no Gene Expression library has no include-introns
+    # setting and no chemistry, which the create-bam and expected-files checks
+    # need; what such a run should deliver is not defined either. Those three
+    # checks are skipped.
     no_gex_tab = bool(report.get("no_gex_tab"))
     if no_gex_tab:
         errors.append(
             f"CR WARNING: {group_name} has no Gene Expression tab in "
-            "web_summary.html; chemistry, reference, intron, create-bam and "
-            "expected-files checks skipped"
+            "web_summary.html; include-introns, create-bam and expected-files "
+            "checks skipped"
         )
 
     if sub:

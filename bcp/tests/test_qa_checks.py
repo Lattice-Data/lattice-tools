@@ -831,8 +831,7 @@ class TestValidateProcessedGroup:
         warnings = [e for e in result["errors"] if e.startswith("CR WARNING")]
         assert warnings == [
             "CR WARNING: G1 has no Gene Expression tab in web_summary.html; "
-            "chemistry, reference, intron, create-bam and expected-files "
-            "checks skipped"
+            "include-introns, create-bam and expected-files checks skipped"
         ]
         # Checks that need the GEX tab are skipped ...
         assert not any("create-bam is" in e for e in result["errors"])
