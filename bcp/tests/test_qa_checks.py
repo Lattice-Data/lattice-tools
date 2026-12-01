@@ -878,6 +878,10 @@ class TestValidateProcessedGroup:
             "vdj_b_alerts": [{"id": "b1"}],
             "antibody_alerts": [{"id": "a1"}],
             "hashtag_alerts": [{"id": "h1"}],
+            "vdj_t_gd_alerts": [{"id": "gd1"}],
+            "antigen_alerts": [{"id": "ag1"}],
+            "custom_feature_alerts": [{"id": "cu1"}],
+            "cmo_alerts": [{"id": "cmo1"}],
         }
         proc_files = ["proj/g/processed/cellranger/run/outs/config.csv"]
         result = validate_processed_group("G1", proc_files, report, {})
@@ -886,6 +890,10 @@ class TestValidateProcessedGroup:
             ("VDJ-B", "b1"),
             ("ADT", "a1"),
             ("HTO", "h1"),
+            ("VDJ-T-GD", "gd1"),
+            ("Antigen", "ag1"),
+            ("Custom", "cu1"),
+            ("CMO", "cmo1"),
         }
         assert all(a["group"] == "G1" for a in result["alerts"])
 

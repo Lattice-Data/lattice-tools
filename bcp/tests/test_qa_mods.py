@@ -31,6 +31,7 @@ from qa_mods import (
     resolve_qa_run_context,
     is_s3_folder_marker,
 )
+from qa_constants import WEB_SUMMARY_ALERT_TABS
 
 
 FIXTURES_DIR = os.path.join(os.path.dirname(__file__), "fixtures")
@@ -1212,22 +1213,36 @@ class TestParseWebSumm:
         return str(path)
 
     def test_multi_tab_alerts_are_parsed(self, tmp_path):
-        """VDJ-T, VDJ-B, Antibody and Hashtag tab alerts each get a report key."""
+        """Every non-GEX library tab's alerts get their own report key."""
+        tabs = {
+            "vdj_t_tab": "vdj_t_alerts",
+            "vdj_t_gd_tab": "vdj_t_gd_alerts",
+            "vdj_b_tab": "vdj_b_alerts",
+            "antibody_tab": "antibody_alerts",
+            "antigen_tab": "antigen_alerts",
+            "custom_feature_tab": "custom_feature_alerts",
+            "cmo_tab": "cmo_alerts",
+            "hashtag_tab": "hashtag_alerts",
+        }
         path = self._write_multi_summary(
             tmp_path,
-            {
-                "vdj_t_tab": {"content": {}, "alerts": [{"id": "t1"}]},
-                "vdj_b_tab": {"content": {}, "alerts": [{"id": "b1"}]},
-                "antibody_tab": {"content": {}, "alerts": [{"id": "a1"}]},
-                "hashtag_tab": {"content": {}, "alerts": [{"id": "h1"}]},
-            },
+            {tab: {"content": {}, "alerts": [{"id": tab}]} for tab in tabs},
         )
         report = parse_web_summ(path)
         assert report["gex_alerts"] == [{"id": "gex1"}]
-        assert report["vdj_t_alerts"] == [{"id": "t1"}]
-        assert report["vdj_b_alerts"] == [{"id": "b1"}]
-        assert report["antibody_alerts"] == [{"id": "a1"}]
-        assert report["hashtag_alerts"] == [{"id": "h1"}]
+        for tab, key in tabs.items():
+            assert report[key] == [{"id": tab}]
+
+    def test_every_library_tab_in_fixture_is_listed(self):
+        """A new library tab in Cell Ranger's JSON must be added to the alert tabs."""
+        import json
+
+        path = os.path.join(QA_FIXTURES_DIR, "web_summary-2.html")
+        text = open(path).read()
+        marker = "const data = "
+        data, _ = json.JSONDecoder().raw_decode(text, text.find(marker) + len(marker))
+        tab_keys = {k for k in data["library"]["data"] if k.endswith("_tab")}
+        assert tab_keys == set(WEB_SUMMARY_ALERT_TABS)
 
     def test_multi_absent_tabs_have_no_alert_keys(self, tmp_path):
         """Tabs the run did not produce are null in the JSON and add no key."""
