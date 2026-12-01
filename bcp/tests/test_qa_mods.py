@@ -1412,7 +1412,7 @@ class TestParseWebSumm:
                         "header_info": {"Pipeline Version": "cellranger-9.0.1"},
                         "gex_tab": None,
                         "antibody_tab": None,
-                        "vdj_t_tab": {"content": {}, "alerts": []},
+                        "vdj_t_tab": {"content": {}, "alerts": [{"id": "vdj1"}]},
                         "crispr_tab": crispr_tab,
                     }
                 },
@@ -1445,6 +1445,12 @@ class TestParseWebSumm:
         assert report["multiplex"] is True
         assert report["extra"] == ["CRISPR"]
         assert report["crispr_alerts"] == [{"id": "cri1"}]
+
+    def test_multi_without_gex_tab_reports_vdj_alerts(self, tmp_path):
+        """A VDJ tab's alerts are still collected when there is no GEX tab."""
+        report = parse_web_summ(self._write_no_gex_multi_summary(tmp_path, "null"))
+        assert report["vdj_t_alerts"] == [{"id": "vdj1"}]
+        assert "unreadable_alert_tabs" not in report
 
     def test_multi_with_gex_tab_is_not_flagged(self):
         path = os.path.join(QA_FIXTURES_DIR, "web_summary-2.html")
