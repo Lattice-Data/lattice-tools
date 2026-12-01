@@ -58,11 +58,30 @@ from qa_constants import (
     SEAHUB_UNTYPED_LABEL,
 )
 from qa_seahub_sop import sop_violation_summary, validate_seahub_stems
+from qa_starsolo import (
+    STARSOLO_GROUP_FOLDERS,
+    STARSOLO_ORDER_FOLDER,
+    STARSOLO_PER_CELL_FILE,
+    STARSOLO_SAMPLE_MAP,
+    STARSOLO_TEXT_FILES,
+    TRIMMED_R1_SUFFIX,
+    TRIMMED_R2_SUFFIX,
+    choose_processed_pipeline,
+    count_csv_rows,
+    is_starsolo_order_level_folder,
+    parse_resolved_run,
+    parse_run_summary,
+    parse_sample_map,
+    parse_stats_q30,
+    parse_trimmer_stats,
+    trimmed_stems,
+)
 
 METADATA_DOWNLOAD_MAX_WORKERS = 16
 TRIM_FAIL_DOWNLOAD_MAX_WORKERS = 16
 METADATA_DOWNLOAD_PROGRESS_INTERVAL = 250
 PCT_Q30_READ_MAX_WORKERS = 16
+STARSOLO_READ_MAX_WORKERS = 16
 PCT_Q30_READ_PROGRESS_INTERVAL = 250
 _RAW_ASSAYS_SKIP_PCT_Q30_ERRORS = frozenset(
     {"scale", "sci_jumbo", "sci_plex", "seahub_sci"}
@@ -121,6 +140,19 @@ class QAGatheredData:
     # A flowcell whose XML was missing or unreadable is absent, which is how the
     # completeness check knows to fall back rather than assume two reads.
     illumina_planned_reads: dict[str, list[str]] = field(default_factory=dict)
+    # Every sample group folder in the order (order-level folders excluded).
+    sample_groups: list[str] = field(default_factory=list)
+    # Pipelines found under each group's processed/ ("cellranger", "starsolo").
+    processed_pipelines: dict[str, list[str]] = field(default_factory=dict)
+    # STARsolo: one entry per group routed to STARsolo; the shape
+    # qa_starsolo.validate_starsolo_group documents.
+    starsolo_runs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # trimmed/ folders, one entry per group that has one; the shape
+    # qa_starsolo.validate_trimmed_group documents, plus "q30".
+    trimmed_info: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Order-level STARSolo/ folder and starsolo_sample_map.csv; the shape
+    # qa_starsolo.validate_starsolo_order documents.
+    starsolo_order: dict[str, Any] = field(default_factory=dict)
 
 
 class QADataGatherer:
@@ -188,12 +220,16 @@ class QADataGatherer:
                 f"Manifest bucket {_bucket!r} does not match "
                 f"context ({self.ctx.bucket!r})."
             )
+        all_proc = self._route_manifest_processed(all_proc)
         self._data.all_raw_files = all_raw
         self._data.all_proc_files = all_proc
         self._data.has_raw = len(all_raw) > 0
-        self._data.has_processed = len(all_proc) > 0
+        # STARsolo keys were routed out of all_proc above, so an order that only
+        # STARsolo processed has an empty all_proc and still has processed output.
+        self._data.has_processed = bool(all_proc) or bool(self._data.starsolo_runs)
         if self.raw_assay == "seahub_sci" and self._data.has_raw:
             self._enrich_seahub_raw_files(self.ctx.order)
+        self._finish_starsolo()
 
     # ------------------------------------------------------------------
     # S3 mode — top-level
@@ -210,20 +246,74 @@ class QADataGatherer:
             return
 
         groups = [e["Prefix"] for e in r_order["CommonPrefixes"]]
+        order_files = {
+            c["Key"][len(o) :]: c.get("Size") for c in r_order.get("Contents", [])
+        }
+
+        # First pass: what each group holds. Done before anything is downloaded
+        # so that a group with both pipelines and no processed_pipeline stops the
+        # run in seconds rather than after the raw sidecars have been fetched.
+        layout: dict[str, dict[str, Any]] = {}
+        starsolo_folder: str | None = None
+        ambiguous: list[str] = []
         for g in groups:
             if is_order_level_processed_folder(o, g):
                 self._data.gathering_warnings.append(
                     f"WARNING: order-level `processed/` folder found at `{g}` — skipping."
                 )
                 continue
-
             group_name = g.replace(o, "").rstrip("/")
-            self._data.fastq_log[group_name] = {}
+            if is_starsolo_order_level_folder(group_name):
+                # STARSolo/ and pipeline_info/ are the pipeline's order-level
+                # output, not sample groups.
+                if group_name.lower() == STARSOLO_ORDER_FOLDER.lower():
+                    starsolo_folder = g
+                continue
 
             r_group = self.s3.list_objects(Bucket=self.bucket, Prefix=g, Delimiter="/")
             subdirs = [e["Prefix"] for e in r_group.get("CommonPrefixes", [])]
+            pipelines: list[str] = []
+            if f"{g}processed/" in subdirs and self.raw_assay != "scale":
+                r_proc = self.s3.list_objects(
+                    Bucket=self.bucket, Prefix=f"{g}processed/", Delimiter="/"
+                )
+                pipelines = [
+                    e["Prefix"].rstrip("/").rsplit("/", 1)[-1]
+                    for e in r_proc.get("CommonPrefixes", [])
+                ]
+            choice = choose_processed_pipeline(pipelines, self.ctx.processed_pipeline)
+            if choice is None:
+                ambiguous.append(group_name)
+            layout[g] = {
+                "name": group_name,
+                "subdirs": subdirs,
+                "pipelines": pipelines,
+                "choice": choice,
+            }
+            self._data.sample_groups.append(group_name)
+            self._data.processed_pipelines[group_name] = pipelines
 
-            if len(subdirs) > 2:
+        if ambiguous:
+            raise ValueError(
+                f"{len(ambiguous)} group(s) have both cellranger/ and starsolo/ "
+                f"under processed/: {', '.join(ambiguous)}. Set "
+                "processed_pipeline to 'cellranger' or 'starsolo' to say which "
+                "one to validate."
+            )
+
+        for g, entry in layout.items():
+            group_name = entry["name"]
+            subdirs = entry["subdirs"]
+            self._data.fastq_log[group_name] = {}
+
+            # trimmed/ and fastqc/ belong to a STARsolo delivery, so they do not
+            # count toward the two folders a group is expected to have.
+            counted = [
+                d
+                for d in subdirs
+                if d.rstrip("/").rsplit("/", 1)[-1] not in STARSOLO_GROUP_FOLDERS
+            ]
+            if len(counted) > 2:
                 self._data.gathering_warnings.append(f"EXTRA subdirs {g}")
 
             if f"{g}raw/" not in subdirs:
@@ -233,8 +323,18 @@ class QADataGatherer:
 
             if f"{g}processed/" not in subdirs:
                 self._data.gathering_warnings.append(f"processed/ MISSING {g}")
+            elif entry["choice"] == "starsolo":
+                if "starsolo" in entry["pipelines"]:
+                    self._gather_group_processed_starsolo(g, group_name)
+                else:
+                    self._data.gathering_warnings.append(f"starsolo/ MISSING {g}")
             else:
                 self._gather_group_processed(g, group_name)
+
+            self._gather_group_trimmed(g, group_name, subdirs)
+
+        self._gather_starsolo_order(o, starsolo_folder, order_files)
+        self._finish_starsolo()
 
         if (
             self.raw_assay in ("10x", "10x_cram", "10x_viral_ORF")
@@ -851,6 +951,417 @@ class QADataGatherer:
                         for obj in page["Contents"]:
                             files.append(obj["Key"])
                 self._data.all_proc_files[group_name] = files
+
+    # ------------------------------------------------------------------
+    # STARsolo (see qa_starsolo for what is done with what is gathered here)
+    # ------------------------------------------------------------------
+
+    def _list_files(self, prefix: str) -> dict[str, int | None]:
+        """Every object under ``prefix``: path relative to it -> size."""
+        files: dict[str, int | None] = {}
+        for page in self.paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+            for obj in page.get("Contents", []):
+                if is_s3_folder_marker(obj["Key"]):
+                    continue
+                files[obj["Key"][len(prefix) :]] = obj.get("Size")
+        return files
+
+    def _read_s3_text(
+        self, key: str, bucket: str | None = None
+    ) -> tuple[str | None, str]:
+        """(text, "") or (None, why). Never raises; runs in worker threads."""
+        with tempfile.NamedTemporaryFile(mode="w+b", delete=False) as tf:
+            local = tf.name
+        try:
+            self.s3.download_file(bucket or self.bucket, key, local)
+            with open(local, errors="replace") as fh:
+                return fh.read(), ""
+        except Exception as exc:  # noqa: BLE001 - unreadable is unreadable
+            return None, f"{type(exc).__name__}: {exc}"
+        finally:
+            Path(local).unlink(missing_ok=True)
+
+    def _read_sidecar_count(self, key: str, bucket: str | None = None) -> int | None:
+        """``read_count`` out of a ``-metadata.json`` sidecar, or ``None``."""
+        text, _why = self._read_s3_text(key, bucket)
+        if text is None:
+            return None
+        try:
+            count = json.loads(text).get("read_count")
+            return int(count) if count is not None else None
+        except (ValueError, TypeError, AttributeError):
+            return None
+
+    @staticmethod
+    def _new_starsolo_run(group_prefix: str, run_dir: str, run_dirs: list[str]) -> dict:
+        return {
+            "group_prefix": group_prefix,
+            "run_dir": run_dir,
+            "run_dirs": run_dirs,
+            "files": {},
+            "texts": {},
+            "unreadable": {},
+            "group_fastqc": [],
+            "inputs": {},
+            "per_cell_rows": None,
+        }
+
+    def _gather_group_processed_starsolo(
+        self, group_prefix: str, group_name: str
+    ) -> None:
+        ss_prefix = f"{group_prefix}processed/starsolo/"
+        r_ss = self.s3.list_objects(Bucket=self.bucket, Prefix=ss_prefix, Delimiter="/")
+        if "Contents" in r_ss:
+            self._data.gathering_warnings.append(f"UNEXPECTED FILES {ss_prefix}")
+        run_dirs = sorted(
+            e["Prefix"].rstrip("/").rsplit("/", 1)[-1]
+            for e in r_ss.get("CommonPrefixes", [])
+        )
+        if not run_dirs:
+            self._data.gathering_warnings.append(f"NO starsolo run folder {ss_prefix}")
+            return
+        self._data.has_processed = True
+        # Run folders sort by date, so the last one is the newest.
+        run_dir = run_dirs[-1]
+        if len(run_dirs) > 1:
+            self._data.gathering_warnings.append(
+                f"MULTIPLE starsolo runs {ss_prefix}: {', '.join(run_dirs)}; "
+                f"validating {run_dir}"
+            )
+        run = self._new_starsolo_run(group_prefix, run_dir, run_dirs)
+        run["files"] = self._list_files(f"{ss_prefix}{run_dir}/")
+        self._data.starsolo_runs[group_name] = run
+
+    def _route_manifest_processed(
+        self, all_proc: dict[str, list[str]]
+    ) -> dict[str, list[str]]:
+        """Split a manifest's processed keys between Cell Ranger and STARsolo.
+
+        A manifest supplies keys only, so STARsolo files carry no size and the
+        size checks stay silent; trimmed/ keys are not in ``all_proc`` at all
+        (the manifest loader keeps raw/ and processed/), so the trimmed checks
+        need S3 mode.
+        """
+        if self.raw_assay == "scale":
+            return all_proc
+        routed: dict[str, list[str]] = {}
+        ambiguous: list[str] = []
+        marker = "/processed/starsolo/"
+        for group, keys in all_proc.items():
+            solo = [k for k in keys if marker in k]
+            other = [k for k in keys if marker not in k]
+            pipelines = (["cellranger"] if other else []) + (
+                ["starsolo"] if solo else []
+            )
+            self._data.sample_groups.append(group)
+            self._data.processed_pipelines[group] = pipelines
+            choice = choose_processed_pipeline(pipelines, self.ctx.processed_pipeline)
+            if choice is None:
+                ambiguous.append(group)
+                continue
+            if choice != "starsolo":
+                if other:
+                    routed[group] = other
+                continue
+            if not solo:
+                self._data.gathering_warnings.append(f"starsolo/ MISSING {group}")
+                continue
+            run_dirs = sorted({k.split(marker, 1)[1].split("/", 1)[0] for k in solo})
+            run_dir = run_dirs[-1]
+            if len(run_dirs) > 1:
+                self._data.gathering_warnings.append(
+                    f"MULTIPLE starsolo runs for {group}: {', '.join(run_dirs)}; "
+                    f"validating {run_dir}"
+                )
+            group_prefix = solo[0].split("/processed/", 1)[0] + "/"
+            run = self._new_starsolo_run(group_prefix, run_dir, run_dirs)
+            run_prefix = f"{group_prefix}processed/starsolo/{run_dir}/"
+            run["files"] = {
+                k[len(run_prefix) :]: None for k in solo if k.startswith(run_prefix)
+            }
+            # The manifest loader drops the group's fastqc/ folder, so whether
+            # FastQC sits there is unknown rather than "no".
+            run["group_fastqc"] = None
+            self._data.starsolo_runs[group] = run
+        if self._data.starsolo_runs:
+            # Likewise STARSolo/ and starsolo_sample_map.csv are not in a
+            # manifest's raw/ and processed/ keys: say so rather than let the
+            # order-level checks read their absence as a defect.
+            self._data.starsolo_order = {"available": False}
+        if ambiguous:
+            raise ValueError(
+                f"{len(ambiguous)} group(s) have both cellranger/ and starsolo/ "
+                f"under processed/: {', '.join(ambiguous)}. Set "
+                "processed_pipeline to 'cellranger' or 'starsolo' to say which "
+                "one to validate."
+            )
+        return routed
+
+    def _gather_group_trimmed(
+        self, group_prefix: str, group_name: str, subdirs: list[str]
+    ) -> None:
+        """List a group's trimmed/ and fastqc/ folders, where it has them."""
+        if (
+            f"{group_prefix}fastqc/" in subdirs
+            and group_name in self._data.starsolo_runs
+        ):
+            self._data.starsolo_runs[group_name]["group_fastqc"] = sorted(
+                self._list_files(f"{group_prefix}fastqc/")
+            )
+        if f"{group_prefix}trimmed/" not in subdirs:
+            return
+        self._data.trimmed_info[group_name] = {
+            "group_prefix": group_prefix,
+            "files": self._list_files(f"{group_prefix}trimmed/"),
+            "read_counts": {},
+            "raw_read_counts": {},
+            "trimmer_stats": {},
+            "q30": {},
+            "star_inputs": [],
+        }
+
+    def _gather_starsolo_order(
+        self, order_prefix: str, starsolo_folder: str | None, order_files: dict
+    ) -> None:
+        """The order-level STARSolo/ folder and starsolo_sample_map.csv."""
+        info: dict[str, Any] = {
+            "run_dirs": [],
+            "files": {},
+            "run_summary": {},
+            "sample_map": None,
+        }
+        if STARSOLO_SAMPLE_MAP in order_files:
+            text, why = self._read_s3_text(f"{order_prefix}{STARSOLO_SAMPLE_MAP}")
+            if text is None:
+                self._data.gathering_warnings.append(
+                    f"UNREADABLE {order_prefix}{STARSOLO_SAMPLE_MAP} ({why})"
+                )
+            else:
+                info["sample_map"] = parse_sample_map(text)
+        if starsolo_folder:
+            r_runs = self.s3.list_objects(
+                Bucket=self.bucket, Prefix=starsolo_folder, Delimiter="/"
+            )
+            for e in r_runs.get("CommonPrefixes", []):
+                run_dir = e["Prefix"].rstrip("/").rsplit("/", 1)[-1]
+                info["run_dirs"].append(run_dir)
+                info["files"][run_dir] = self._list_files(e["Prefix"])
+                if "run_summary.csv" not in info["files"][run_dir]:
+                    continue
+                text, why = self._read_s3_text(f"{e['Prefix']}run_summary.csv")
+                if text is None:
+                    self._data.gathering_warnings.append(
+                        f"UNREADABLE {e['Prefix']}run_summary.csv ({why})"
+                    )
+                else:
+                    info["run_summary"][run_dir] = parse_run_summary(text)
+        self._data.starsolo_order = info
+
+    def _finish_starsolo(self) -> None:
+        """Read the small files the STARsolo and trimmed checks need.
+
+        Runs once, after every group has been listed, so the reads share one
+        thread pool: a 149-group order is about 1,500 small objects.
+        """
+        runs = self._data.starsolo_runs
+        trimmed = self._data.trimmed_info
+        if not runs and not trimmed:
+            return
+
+        jobs: list[tuple[str, str, str]] = []  # (kind, group, key-or-name)
+        for group, run in runs.items():
+            base = f"{run['group_prefix']}processed/starsolo/{run['run_dir']}/"
+            wanted = [t.format(sample=group) for t in STARSOLO_TEXT_FILES]
+            if self.ctx.starsolo_deep_checks:
+                wanted.append(STARSOLO_PER_CELL_FILE.format(sample=group))
+            for rel in wanted:
+                if rel in run["files"]:
+                    jobs.append(("text", group, base + rel))
+        for group, info in trimmed.items():
+            for stem in trimmed_stems(info["files"]):
+                for name in (
+                    stem + TRIMMED_R1_SUFFIX,
+                    stem + TRIMMED_R2_SUFFIX,
+                    stem + "_unmatched.cram",
+                ):
+                    if name + "-metadata.json" in info["files"]:
+                        jobs.append(("count", group, name))
+                for name in (stem + "_trimmer-stats.csv",):
+                    if name in info["files"]:
+                        jobs.append(("stats", group, name))
+                for name in (
+                    stem + "_S1_L001_R1_001.csv",
+                    stem + "_S1_L001_R2_001.csv",
+                ):
+                    if name in info["files"]:
+                        jobs.append(("q30", group, name))
+                jobs.append(("raw", group, stem + ".cram"))
+
+        total = len(jobs)
+        if total >= METADATA_DOWNLOAD_PROGRESS_INTERVAL:
+            print(f"Reading {total} STARsolo/trimmed stats file(s)...")
+
+        def work(job: tuple[str, str, str]) -> None:
+            kind, group, target = job
+            if kind == "text":
+                run = runs[group]
+                base = f"{run['group_prefix']}processed/starsolo/{run['run_dir']}/"
+                rel = target[len(base) :]
+                text, why = self._read_s3_text(target)
+                per_cell = STARSOLO_PER_CELL_FILE.format(sample=group)
+                with self._metadata_lock:
+                    if text is None:
+                        run["unreadable"][rel] = why
+                    elif rel == per_cell:
+                        run["per_cell_rows"] = count_csv_rows(text)
+                    else:
+                        run["texts"][rel] = text
+                return
+            info = trimmed[group]
+            folder = f"{info['group_prefix']}trimmed/"
+            if kind == "count":
+                count = self._read_sidecar_count(f"{folder}{target}-metadata.json")
+                if count is not None:
+                    with self._metadata_lock:
+                        info["read_counts"][target] = count
+            elif kind == "raw":
+                count = self._read_sidecar_count(
+                    f"{info['group_prefix']}raw/{target}-metadata.json"
+                )
+                if count is not None:
+                    with self._metadata_lock:
+                        info["raw_read_counts"][target] = count
+            elif kind == "stats":
+                text, _why = self._read_s3_text(folder + target)
+                parsed = parse_trimmer_stats(text) if text else None
+                if parsed:
+                    with self._metadata_lock:
+                        info["trimmer_stats"][target[: -len("_trimmer-stats.csv")]] = (
+                            parsed
+                        )
+            elif kind == "q30":
+                text, _why = self._read_s3_text(folder + target)
+                q30 = parse_stats_q30(text) if text else None
+                if q30 is not None:
+                    with self._metadata_lock:
+                        info["q30"][f"{group}/trimmed/{target}"] = q30
+
+        if jobs:
+            with ThreadPoolExecutor(
+                max_workers=min(STARSOLO_READ_MAX_WORKERS, total)
+            ) as executor:
+                list(executor.map(work, jobs))
+
+        # Second round: which FASTQs did STAR read, and where are their sidecars?
+        located: list[tuple[str, str]] = []
+        for group, run in runs.items():
+            text = run["texts"].get("star/resolved_run.txt")
+            if text is None:
+                continue
+            resolved = parse_resolved_run(text)
+            if group in trimmed:
+                trimmed[group]["star_inputs"] = (
+                    resolved["r1_files"] + resolved["r2_files"]
+                )
+            located.extend((group, name) for name in resolved["r1_files"])
+        if located:
+            raw_keys = set(self._data.all_raw_files)
+            children: dict[str, list[str]] = {}
+
+            def locate(item: tuple[str, str]) -> None:
+                group, name = item
+                hit = self._locate_starsolo_input(group, name, raw_keys, children)
+                with self._metadata_lock:
+                    runs[group]["inputs"][name] = hit
+
+            with ThreadPoolExecutor(
+                max_workers=min(STARSOLO_READ_MAX_WORKERS, len(located))
+            ) as executor:
+                list(executor.map(locate, located))
+
+    def _locate_starsolo_input(
+        self,
+        group: str,
+        name: str,
+        raw_keys: set[str],
+        children: dict[str, list[str]],
+    ) -> dict[str, Any]:
+        """Find the sidecar of one FASTQ that STAR read; runs in a worker thread.
+
+        Looks in the group's own trimmed/ and raw/ first, then in the same group
+        folder under each search root. A root with one path segment is a project
+        and is expanded to its orders; a deeper root is taken as an order.
+        """
+        run = self._data.starsolo_runs[group]
+        group_prefix = run["group_prefix"]
+        subs = (
+            [self.ctx.read_count_source]
+            if self.ctx.read_count_source
+            else ["trimmed", "raw"]
+        )
+        sidecar = f"{name}-metadata.json"
+        trimmed_files = self._data.trimmed_info.get(group, {}).get("files")
+        s3_mode = self.ctx.data_source == "s3"
+        for sub in subs:
+            key = f"{group_prefix}{sub}/{sidecar}"
+            if s3_mode:
+                # Listings are in hand, so do not issue a GET that must fail.
+                if sub == "trimmed" and sidecar not in (trimmed_files or {}):
+                    continue
+                if sub == "raw" and key not in raw_keys:
+                    continue
+            count = self._read_sidecar_count(key)
+            if count is not None:
+                return {
+                    "read_count": count,
+                    "location": f"s3://{self.bucket}/{group_prefix}{sub}",
+                }
+
+        own_order = f"s3://{self.bucket}/{group_prefix}".rstrip("/").rsplit("/", 1)[0]
+        for root in self.ctx.starsolo_input_search_roots:
+            bucket, _, prefix = root[len("s3://") :].partition("/")
+            prefix = prefix.strip("/")
+            if prefix.count("/") >= 1 or not prefix:
+                candidates = [f"{prefix}/" if prefix else ""]
+            else:
+                with self._metadata_lock:
+                    cached = children.get(root)
+                if cached is None:
+                    # Listed outside the lock so the other locate workers are not
+                    # held up by this round trip; two workers racing here list
+                    # the same thing once each, and the first write wins.
+                    warning = None
+                    try:
+                        listing = self.s3.list_objects(
+                            Bucket=bucket, Prefix=f"{prefix}/", Delimiter="/"
+                        )
+                        found = [e["Prefix"] for e in listing.get("CommonPrefixes", [])]
+                    except Exception as exc:  # noqa: BLE001
+                        found = []
+                        warning = (
+                            f"SEARCH ROOT UNLISTABLE {root} "
+                            f"({type(exc).__name__}: {exc})"
+                        )
+                    with self._metadata_lock:
+                        if root not in children:
+                            children[root] = found
+                            if warning:
+                                self._data.gathering_warnings.append(warning)
+                        cached = children[root]
+                candidates = list(cached)
+            for candidate in candidates:
+                if f"s3://{bucket}/{candidate}".rstrip("/") == own_order:
+                    continue
+                for sub in subs:
+                    count = self._read_sidecar_count(
+                        f"{candidate}{group}/{sub}/{sidecar}", bucket
+                    )
+                    if count is not None:
+                        return {
+                            "read_count": count,
+                            "location": f"s3://{bucket}/{candidate}{group}/{sub}",
+                        }
+        return {"read_count": None, "location": None}
 
     # ------------------------------------------------------------------
     # S3 mode — order-level merged trimmers (10x)

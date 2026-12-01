@@ -15,6 +15,11 @@ from urllib.parse import urlparse
 
 import pandas as pd
 
+from qa_starsolo import (
+    normalize_processed_pipeline,
+    normalize_read_count_source,
+    normalize_search_roots,
+)
 from qa_constants import (
     ALLOWED_RAW_ASSAYS,
     ALLOWED_SEQUENCING_TYPES,
@@ -277,6 +282,18 @@ class QARunContext:
     # historical shape; "Illumina" is 10x-only and changes which raw files are
     # expected (see the ILLUMINA_* constants in qa_constants).
     sequencing_type: str = "Ultima"
+    # STARsolo routing (see qa_starsolo). "" means auto: validate whichever of
+    # cellranger/ or starsolo/ a group has, and stop if it has both.
+    processed_pipeline: str = ""
+    # Where STAR's input FASTQs are looked up: "" (trimmed/ then raw/),
+    # "trimmed" or "raw".
+    read_count_source: str = ""
+    # s3:// order or project prefixes searched for input FASTQs that STAR pooled
+    # from another order. Empty means only the group's own folders are searched.
+    starsolo_input_search_roots: tuple[str, ...] = ()
+    # Off by default: reads every per-cell CSV (megabytes per group). The matrix
+    # integrity checks are meant to live behind the same switch once built.
+    starsolo_deep_checks: bool = False
 
 
 def normalize_sequencing_type(value: str | None) -> str:
@@ -366,6 +383,10 @@ def resolve_qa_run_context(
     manifest_has_header: bool = False,
     allow_truncated_stats_name: bool = False,
     sequencing_type: str = "Ultima",
+    processed_pipeline: str | None = None,
+    read_count_source: str | None = None,
+    starsolo_input_search_roots: Any = None,
+    starsolo_deep_checks: bool = False,
 ) -> QARunContext:
     """
     Validate notebook parameters and return a single context for gathering and output paths.
@@ -392,6 +413,14 @@ def resolve_qa_run_context(
 
     assay = normalize_raw_assay(raw_assay)
     seq_type = normalize_sequencing_type(sequencing_type)
+    starsolo_options = {
+        "processed_pipeline": normalize_processed_pipeline(processed_pipeline),
+        "read_count_source": normalize_read_count_source(read_count_source),
+        "starsolo_input_search_roots": normalize_search_roots(
+            starsolo_input_search_roots
+        ),
+        "starsolo_deep_checks": bool(starsolo_deep_checks),
+    }
     if seq_type == "Illumina" and assay not in ILLUMINA_RAW_ASSAYS:
         raise ValueError(
             f"sequencing_type='Illumina' is only supported for raw_assay in "
@@ -445,6 +474,7 @@ def resolve_qa_run_context(
             manifest_has_header=manifest_has_header,
             allow_truncated_stats_name=bool(allow_truncated_stats_name),
             sequencing_type=seq_type,
+            **starsolo_options,
         )
 
     # --- s3 ---
@@ -487,6 +517,7 @@ def resolve_qa_run_context(
         listing_prefix=listing,
         allow_truncated_stats_name=bool(allow_truncated_stats_name),
         sequencing_type=seq_type,
+        **starsolo_options,
     )
 
 
@@ -1410,10 +1441,14 @@ def load_files_from_manifest(
         if is_s3_folder_marker(key):
             continue
 
-        # Separate into raw vs processed
-        if "/raw/" in key:
+        # Separate into raw vs processed, by whichever folder comes first in
+        # the key. STARsolo writes processed/starsolo/.../Solo.out/<feature>/raw/,
+        # which a plain '"/raw/" in key' test filed as a raw delivery file.
+        raw_at = key.find("/raw/")
+        proc_at = key.find("/processed/")
+        if raw_at != -1 and (proc_at == -1 or raw_at < proc_at):
             all_raw_files.append(key)
-        elif "/processed/" in key:
+        elif proc_at != -1:
             # Extract group name from path: .../GROUP/processed/...
             path_before_processed = key.split("/processed/")[0]
             group = path_before_processed.split("/")[-1]
