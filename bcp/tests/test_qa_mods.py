@@ -1234,7 +1234,11 @@ class TestParseWebSumm:
             assert report[key] == [{"id": tab}]
 
     def test_every_library_tab_in_fixture_is_listed(self):
-        """A new library tab in Cell Ranger's JSON must be added to the alert tabs."""
+        """
+        The list covers every library tab in the 9.0.1 fixture. This fixture never
+        changes, so it cannot catch a tab a newer Cell Ranger adds: that case is
+        handled at run time by unknown_alert_tabs (see the unlisted-tab test).
+        """
         import json
 
         path = os.path.join(QA_FIXTURES_DIR, "web_summary-2.html")
@@ -1280,6 +1284,30 @@ class TestParseWebSumm:
         assert "vdj_t_alerts" not in report
         assert "antibody_alerts" not in report
         assert report["hashtag_alerts"] == [{"id": "h1"}]
+
+    def test_unlisted_tab_alerts_are_kept(self, tmp_path):
+        """A *_tab key not in WEB_SUMMARY_ALERT_TABS keeps its alerts, or None."""
+        error_alert = {"level": "ERROR", "title": "New tab problem"}
+        path = self._write_multi_summary(
+            tmp_path,
+            {
+                "new_feature_tab": {"content": {}, "alerts": [error_alert]},
+                "odd_tab": {"content": {}},
+                "absent_tab": None,
+                "header_info": {"Pipeline Version": "cellranger-10.0.0"},
+            },
+        )
+        report = parse_web_summ(path)
+        assert report["unknown_alert_tabs"] == {
+            "new_feature_tab": [error_alert],
+            "odd_tab": None,
+        }
+
+    def test_listed_tabs_are_not_unknown(self):
+        """Real web summaries give no unknown tabs."""
+        for name in ("web_summary-2.html", "web_summary-10.html"):
+            report = parse_web_summ(os.path.join(QA_FIXTURES_DIR, name))
+            assert "unknown_alert_tabs" not in report
 
     def test_no_embedded_json_raises(self, tmp_path):
         path = tmp_path / "web_summary.html"

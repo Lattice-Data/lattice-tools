@@ -1224,6 +1224,21 @@ def validate_processed_group(
     for tab_key, modality in WEB_SUMMARY_ALERT_TABS.items():
         for a in report.get(tab_key.removesuffix("_tab") + "_alerts", []):
             alerts.append({"group": group_name, "modality": modality, **a})
+    # Tabs not in WEB_SUMMARY_ALERT_TABS (e.g. added by a newer Cell Ranger):
+    # report their alerts under the raw tab key and warn so the tab gets listed.
+    for tab_key, tab_alerts in report.get("unknown_alert_tabs", {}).items():
+        if tab_alerts is None:
+            errors.append(
+                f"CR WARNING: {group_name} unknown web summary tab {tab_key}: "
+                "alerts not checked"
+            )
+            continue
+        errors.append(
+            f"CR WARNING: {group_name} unknown web summary tab {tab_key}: "
+            "add it to WEB_SUMMARY_ALERT_TABS"
+        )
+        for a in tab_alerts:
+            alerts.append({"group": group_name, "modality": tab_key, **a})
 
     if sub == "multi" and software in cellranger_expected:
         if chem == "flex":

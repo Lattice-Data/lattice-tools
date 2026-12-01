@@ -914,6 +914,36 @@ class TestValidateProcessedGroup:
         ) in result["errors"]
         assert result["alerts"] == []
 
+    def test_unknown_tab_alerts_reported_with_warning(self):
+        """An unlisted tab's alerts are reported under its key, with a warning."""
+        report = {
+            "chem": "5p",
+            "extra": [],
+            "software": "cellranger-10.0.0",
+            "gex_alerts": [],
+            "unknown_alert_tabs": {
+                "new_feature_tab": [{"level": "ERROR", "title": "New tab problem"}],
+                "odd_tab": None,
+            },
+        }
+        proc_files = ["proj/g/processed/cellranger/run/outs/config.csv"]
+        result = validate_processed_group("G1", proc_files, report, {})
+        assert result["alerts"] == [
+            {
+                "group": "G1",
+                "modality": "new_feature_tab",
+                "level": "ERROR",
+                "title": "New tab problem",
+            }
+        ]
+        assert (
+            "CR WARNING: G1 unknown web summary tab new_feature_tab: "
+            "add it to WEB_SUMMARY_ALERT_TABS"
+        ) in result["errors"]
+        assert (
+            "CR WARNING: G1 unknown web summary tab odd_tab: alerts not checked"
+        ) in result["errors"]
+
     def test_missing_expected_file(self):
         """When an expected outs file is missing, proc_missing is populated."""
         report = {

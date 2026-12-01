@@ -558,6 +558,12 @@ def parse_met_summ(f):
     return report
 
 
+def _tab_alerts(tab):
+    """A web summary library tab's alerts list, or None if it has none."""
+    alerts = tab.get("alerts") if isinstance(tab, dict) else None
+    return alerts if isinstance(alerts, list) else None
+
+
 def parse_web_summ(f):
     report = {"extra": [], "alerts": []}
     data = None
@@ -640,12 +646,13 @@ def parse_web_summ(f):
         if "software" not in report:
             header_info = data["library"]["data"]["header_info"]
             report["software"] = header_info["Pipeline Version"]
+        lib_data = data["library"]["data"]
         for tab_key in WEB_SUMMARY_ALERT_TABS:
-            tab = data["library"]["data"].get(tab_key)
+            tab = lib_data.get(tab_key)
             if not tab:
                 continue
-            tab_alerts = tab.get("alerts")
-            if isinstance(tab_alerts, list):
+            tab_alerts = _tab_alerts(tab)
+            if tab_alerts is not None:
                 report[tab_key.removesuffix("_tab") + "_alerts"] = tab_alerts
             else:
                 # Cell Ranger writes a list here, empty when there are none.
@@ -653,6 +660,15 @@ def parse_web_summ(f):
                 # validate_processed_group warns, instead of stopping QA for
                 # the whole order.
                 report.setdefault("unreadable_alert_tabs", []).append(tab_key)
+        # A tab a newer Cell Ranger adds is not in WEB_SUMMARY_ALERT_TABS.
+        # Keep its alerts (None if unreadable) so validate_processed_group
+        # still reports them and warns that the tab needs adding.
+        for tab_key, tab in lib_data.items():
+            if tab_key.endswith("_tab") and tab_key not in WEB_SUMMARY_ALERT_TABS:
+                if tab:
+                    report.setdefault("unknown_alert_tabs", {})[tab_key] = _tab_alerts(
+                        tab
+                    )
 
     if "summary" in data:
         report["gex_alerts"] = data["summary"]["alarms"]["alarms"]

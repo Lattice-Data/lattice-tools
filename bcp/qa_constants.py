@@ -231,8 +231,10 @@ METRICS_SUMMARY_LIBRARY_TYPES = {
 # data["library"]["data"]) whose alerts QA reports, mapped to the modality
 # label in the process alerts table. parse_web_summ stores each tab's alerts
 # as "<tab key without _tab>_alerts" (gex_alerts, vdj_t_alerts, ...). A tab
-# the run did not produce is None in the JSON and is skipped. Every library
-# tab Cell Ranger writes is listed, so no tab's alerts are dropped unseen.
+# the run did not produce is None in the JSON (9.0.1) or absent (10.x) and is
+# skipped. This lists every library tab seen in 9.0.1 and 10.x web summaries.
+# A *_tab key not listed here still has its alerts reported, under the raw
+# key, with a CR WARNING asking for it to be added.
 WEB_SUMMARY_ALERT_TABS = {
     "gex_tab": "GEX",
     "crispr_tab": "CRI",
