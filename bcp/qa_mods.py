@@ -655,7 +655,7 @@ def merge_web_summary_reports(reports):
     """
     Combine the parse_web_summ reports of every web_summary.html in one group.
 
-    A 9.0.1 multi run writes one web summary per sample, each repeating the
+    A multi run writes one web summary per sample, each repeating the
     same library section and holding its own sample. The first report supplies
     the run metadata and the library-level alerts, so those are counted once
     per group; the others add only their samples. A sample id that appears
