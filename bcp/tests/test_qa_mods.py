@@ -1285,6 +1285,21 @@ class TestParseWebSumm:
         assert "antibody_alerts" not in report
         assert report["hashtag_alerts"] == [{"id": "h1"}]
 
+    def test_tab_with_bad_shape_is_recorded(self, tmp_path):
+        """A tab that is not a dict, or whose alerts hold a non-dict, is recorded."""
+        path = self._write_multi_summary(
+            tmp_path,
+            {
+                "vdj_t_tab": [1, 2],
+                "antibody_tab": {"content": {}, "alerts": [{"id": "a1"}, "oops"]},
+                "odd_tab": {"content": {}, "alerts": ["oops"]},
+            },
+        )
+        report = parse_web_summ(path)
+        assert report["unreadable_alert_tabs"] == ["vdj_t_tab", "antibody_tab"]
+        assert "antibody_alerts" not in report
+        assert report["unknown_alert_tabs"] == {"odd_tab": None}
+
     def test_unlisted_tab_alerts_are_kept(self, tmp_path):
         """A *_tab key not in WEB_SUMMARY_ALERT_TABS keeps its alerts, or None."""
         error_alert = {"level": "ERROR", "title": "New tab problem"}

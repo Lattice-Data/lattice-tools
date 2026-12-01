@@ -559,9 +559,15 @@ def parse_met_summ(f):
 
 
 def _tab_alerts(tab):
-    """A web summary library tab's alerts list, or None if it has none."""
+    """
+    A web summary library tab's alerts list, or None if it is not a list of
+    dicts. validate_processed_group spreads each alert into a row, so a
+    non-dict item would raise there; None sends the tab to a CR WARNING.
+    """
     alerts = tab.get("alerts") if isinstance(tab, dict) else None
-    return alerts if isinstance(alerts, list) else None
+    if isinstance(alerts, list) and all(isinstance(a, dict) for a in alerts):
+        return alerts
+    return None
 
 
 def parse_web_summ(f):
