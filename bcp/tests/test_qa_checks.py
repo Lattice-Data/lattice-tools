@@ -866,6 +866,79 @@ class TestValidateProcessedGroup:
         cri_alert = next(a for a in result["alerts"] if a.get("modality") == "CRI")
         assert gex_alert["group"] == "G1"
         assert cri_alert["group"] == "G1"
+        assert {(a["scope"], a["sample"]) for a in result["alerts"]} == {
+            ("library", "")
+        }
+
+    def test_sample_alerts_populated(self):
+        """Sample-level alerts are rows with scope "sample" and the sample id."""
+        report = {
+            "chem": "flex",
+            "extra": [],
+            "software": "cellranger-10.0.0",
+            "gex_alerts": [{"id": "lib1", "level": "WARN"}],
+            "per_sample": [
+                {
+                    "sample": "S1",
+                    "alerts": [{"modality": "GEX", "id": "s1a", "level": "ERROR"}],
+                    "unreadable_tabs": [],
+                },
+                {"sample": "S2", "alerts": [], "unreadable_tabs": []},
+                {
+                    "sample": "S3",
+                    "alerts": [{"modality": "CellAnnotate", "id": "s3a"}],
+                    "unreadable_tabs": [],
+                },
+            ],
+        }
+        proc_files = ["proj/g/processed/cellranger/run/outs/config.csv"]
+        result = validate_processed_group("G1", proc_files, report, {})
+        assert result["alerts"] == [
+            {
+                "group": "G1",
+                "modality": "GEX",
+                "scope": "library",
+                "sample": "",
+                "id": "lib1",
+                "level": "WARN",
+            },
+            {
+                "group": "G1",
+                "modality": "GEX",
+                "scope": "sample",
+                "sample": "S1",
+                "id": "s1a",
+                "level": "ERROR",
+            },
+            {
+                "group": "G1",
+                "modality": "CellAnnotate",
+                "scope": "sample",
+                "sample": "S3",
+                "id": "s3a",
+            },
+        ]
+        # Existing columns keep their place; the new ones follow modality.
+        assert list(result["alerts"][0])[:4] == ["group", "modality", "scope", "sample"]
+
+    def test_unreadable_sample_alert_tab_is_a_warning(self):
+        """A sample tab with no alerts list is warned about, not fatal."""
+        report = {
+            "chem": "5p",
+            "extra": [],
+            "software": "cellranger-10.0.0",
+            "gex_alerts": [],
+            "per_sample": [
+                {"sample": "S1", "alerts": [], "unreadable_tabs": ["antibody_tab"]}
+            ],
+        }
+        proc_files = ["proj/g/processed/cellranger/run/outs/config.csv"]
+        result = validate_processed_group("G1", proc_files, report, {})
+        assert (
+            "CR WARNING: G1 sample S1 ADT alerts not checked: antibody_tab in "
+            "web_summary.html has no alerts list"
+        ) in result["errors"]
+        assert result["alerts"] == []
 
     def test_vdj_antibody_hashtag_alerts_populated(self):
         """VDJ-T, VDJ-B, Antibody and Hashtag tab alerts get their own modality."""
@@ -932,6 +1005,8 @@ class TestValidateProcessedGroup:
             {
                 "group": "G1",
                 "modality": "new_feature_tab",
+                "scope": "library",
+                "sample": "",
                 "level": "ERROR",
                 "title": "New tab problem",
             }

@@ -29,6 +29,7 @@ from qa_constants import (
     SEAHUB_TRIM_TO_BARE_SUFFIX,
     SEAHUB_BARE_OPTIONAL,
     WEB_SUMMARY_ALERT_TABS,
+    WEB_SUMMARY_SAMPLE_ALERT_TABS,
 )
 from qa_mods import (
     cellranger_expected,
@@ -1164,7 +1165,9 @@ def validate_processed_group(
 ) -> dict[str, Any]:
     """
     Validate one group's processed (cellranger) outputs against report and expected files.
-    Caller provides report from parse_web_summ + parse_met_summ.
+    Caller provides report from parse_web_summ (merged with
+    merge_web_summary_reports when the group has several web summaries) +
+    parse_met_summ.
     Returns dict with keys: errors, alerts, proc_missing (list of dicts), process_extra (list).
     """
     errors: list[str] = []
@@ -1216,6 +1219,9 @@ def validate_processed_group(
                     f"CR ERROR: {group_name} create-bam is {bam} but should be true"
                 )
 
+    # "scope" says where Cell Ranger raised the alert: for the whole library or
+    # for one sample. It is not called "level" because every alert already
+    # carries Cell Ranger's own "level" (WARN or ERROR).
     for tab_key in report.get("unreadable_alert_tabs", []):
         errors.append(
             f"CR WARNING: {group_name} {WEB_SUMMARY_ALERT_TABS[tab_key]} alerts "
@@ -1223,7 +1229,15 @@ def validate_processed_group(
         )
     for tab_key, modality in WEB_SUMMARY_ALERT_TABS.items():
         for a in report.get(tab_key.removesuffix("_tab") + "_alerts", []):
-            alerts.append({"group": group_name, "modality": modality, **a})
+            alerts.append(
+                {
+                    "group": group_name,
+                    "modality": modality,
+                    "scope": "library",
+                    "sample": "",
+                    **a,
+                }
+            )
     # Tabs not in WEB_SUMMARY_ALERT_TABS (e.g. added by a newer Cell Ranger):
     # report their alerts under the raw tab key and warn so the tab gets listed.
     for tab_key, tab_alerts in report.get("unknown_alert_tabs", {}).items():
@@ -1238,7 +1252,33 @@ def validate_processed_group(
             "add it to WEB_SUMMARY_ALERT_TABS"
         )
         for a in tab_alerts:
-            alerts.append({"group": group_name, "modality": tab_key, **a})
+            alerts.append(
+                {
+                    "group": group_name,
+                    "modality": tab_key,
+                    "scope": "library",
+                    "sample": "",
+                    **a,
+                }
+            )
+    for sample in report.get("per_sample", []):
+        sample_id = sample["sample"]
+        for tab_key in sample.get("unreadable_tabs", []):
+            errors.append(
+                f"CR WARNING: {group_name} sample {sample_id or '(no id)'} "
+                f"{WEB_SUMMARY_SAMPLE_ALERT_TABS[tab_key]} alerts not checked: "
+                f"{tab_key} in web_summary.html has no alerts list"
+            )
+        for a in sample.get("alerts", []):
+            alerts.append(
+                {
+                    "group": group_name,
+                    "modality": a["modality"],
+                    "scope": "sample",
+                    "sample": sample_id,
+                    **a,
+                }
+            )
 
     if sub == "multi" and software in cellranger_expected:
         if chem == "flex":

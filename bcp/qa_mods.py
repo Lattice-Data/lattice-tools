@@ -36,6 +36,7 @@ from qa_constants import (
     SEAHUB_STEM_RE,
     SEAHUB_TRIM_SUFFIXES,
     WEB_SUMMARY_ALERT_TABS,
+    WEB_SUMMARY_SAMPLE_ALERT_TABS,
     cellranger_expected,
     cellranger_ignore,
     chemistries,
@@ -65,6 +66,7 @@ __all__ = [
     "valid_assays",
     "parse_met_summ",
     "parse_web_summ",
+    "merge_web_summary_reports",
     "grab_trimmer_stats",
     "parse_raw_filename",
     "load_files_from_manifest",
@@ -601,6 +603,68 @@ def _tab_alerts(tab):
     return None
 
 
+def _parse_sample_alerts(data):
+    """
+    Collect sample-level alerts from a cellranger multi web summary's JSON.
+
+    Returns one dict per entry of data["per_sample"]:
+      sample           sample id ("" when the JSON gives none)
+      alerts           alert dicts, each with its "modality" label added
+      unreadable_tabs  tabs that have data but no alerts list
+    """
+    samples = []
+    for entry in data.get("per_sample") or []:
+        sample_data = (entry or {}).get("data") or {}
+        # 10.x keeps the id at data["id"]; 9.0.1 keeps it in header_info.
+        sample_id = (
+            sample_data.get("id")
+            or (sample_data.get("header_info") or {}).get("Sample ID")
+            or ""
+        )
+        sample = {"sample": sample_id, "alerts": [], "unreadable_tabs": []}
+        for tab_key, modality in WEB_SUMMARY_SAMPLE_ALERT_TABS.items():
+            tab = sample_data.get(tab_key)
+            if not tab:
+                continue
+            tab_alerts = tab.get("alerts")
+            if isinstance(tab_alerts, list):
+                sample["alerts"].extend({"modality": modality, **a} for a in tab_alerts)
+            else:
+                # Cell Ranger writes a list here, empty when there are none.
+                # Anything else means the layout changed: record the tab so
+                # validate_processed_group warns, instead of stopping QA.
+                sample["unreadable_tabs"].append(tab_key)
+        samples.append(sample)
+    return samples
+
+
+def merge_web_summary_reports(reports):
+    """
+    Combine the parse_web_summ reports of every web_summary.html in one group.
+
+    A 9.0.1 multi run writes one web summary per sample, each repeating the
+    same library section and holding its own sample. The first report supplies
+    the run metadata and the library-level alerts, so those are counted once
+    per group; the others add only their samples. A sample id already seen is
+    skipped, in case one file lists every sample.
+    """
+    if not reports:
+        return {}
+    merged = dict(reports[0])
+    samples = []
+    seen = set()
+    for report in reports:
+        for sample in report.get("per_sample", []):
+            sample_id = sample["sample"]
+            if sample_id and sample_id in seen:
+                continue
+            seen.add(sample_id)
+            samples.append(sample)
+    if samples:
+        merged["per_sample"] = samples
+    return merged
+
+
 def parse_web_summ(f):
     report = {"extra": [], "alerts": []}
     data = None
@@ -709,6 +773,10 @@ def parse_web_summ(f):
 
     if "summary" in data:
         report["gex_alerts"] = data["summary"]["alarms"]["alarms"]
+
+    samples = _parse_sample_alerts(data)
+    if samples:
+        report["per_sample"] = samples
 
     # Some web summaries give the bare version ("10.1.0", seen on 10.1.0
     # `count` runs) where others give "cellranger-10.1.0". QA compares against
