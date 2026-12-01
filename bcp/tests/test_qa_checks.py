@@ -819,15 +819,13 @@ class TestValidateProcessedGroup:
             "create-bam": "false",
             "min-crispr-umi": "5",
             "crispr_alerts": [{"id": "cri1"}],
-            "CRISPR_reads": 10,
+            "CRI_reads": 10,
         }
         proc_files = [
             "proj/g/processed/cellranger/run/outs/config.csv",
             "proj/g/processed/cellranger/run/outs/vdj_reference/reference.json",
         ]
-        result = validate_processed_group(
-            "G1", proc_files, report, {"G1": {"CRISPR": 7}}
-        )
+        result = validate_processed_group("G1", proc_files, report, {"G1": {"CRI": 7}})
         warnings = [e for e in result["errors"] if e.startswith("CR WARNING")]
         assert warnings == [
             "CR WARNING: G1 has no Gene Expression tab in web_summary.html; "
@@ -839,7 +837,7 @@ class TestValidateProcessedGroup:
         assert result["process_extra"] == []
         # ... the rest still run.
         assert any("min-crispr-umi" in e for e in result["errors"])
-        assert any("READ COUNT ERROR: G1 CRISPR" in e for e in result["errors"])
+        assert any("READ COUNT ERROR: G1 CRI " in e for e in result["errors"])
         assert result["alerts"] == [{"group": "G1", "modality": "CRI", "id": "cri1"}]
 
     def test_no_gex_tab_still_checks_version(self):
