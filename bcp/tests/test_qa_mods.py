@@ -1381,6 +1381,56 @@ class TestParseWebSumm:
         with pytest.raises(ValueError, match="No embedded Cell Ranger JSON"):
             parse_web_summ(str(path))
 
+    # --- multi run with no Gene Expression library (synthetic) ---
+
+    @staticmethod
+    def _write_no_gex_multi_summary(tmp_path, style):
+        """style "absent" omits gex_tab (10.x); "null" writes it as null (9.0.1)."""
+        import json
+
+        library_data = {
+            "header_info": {"Pipeline Version": "cellranger-10.1.0"},
+            "crispr_tab": {"content": {}, "alerts": [{"id": "cri1"}]},
+            "antibody_tab": {"content": {}, "alerts": []},
+        }
+        if style == "null":
+            library_data["gex_tab"] = None
+        data = {
+            "sample": {"subcommand": "multi"},
+            "library": {"data": library_data},
+            "experimental_design": {
+                "csv": "[feature]\nmin-crispr-umi,3\n[samples]\nsample_id,ocm\n"
+            },
+        }
+        path = tmp_path / "web_summary.html"
+        path.write_text(
+            f"<html><script>const data = {json.dumps(data)}</script></html>"
+        )
+        return str(path)
+
+    @pytest.mark.parametrize("style", ["absent", "null"])
+    def test_multi_without_gex_tab_is_flagged_not_fatal(self, tmp_path, style):
+        """No GEX tab: no exception, flag set, GEX-only fields left out."""
+        report = parse_web_summ(self._write_no_gex_multi_summary(tmp_path, style))
+        assert report["no_gex_tab"] is True
+        for key in ("chem", "ref", "incl_int", "gex_alerts", "Transcriptome"):
+            assert key not in report
+
+    @pytest.mark.parametrize("style", ["absent", "null"])
+    def test_multi_without_gex_tab_keeps_the_rest(self, tmp_path, style):
+        """Subcommand, version, design settings and other tabs' alerts survive."""
+        report = parse_web_summ(self._write_no_gex_multi_summary(tmp_path, style))
+        assert report["sub"] == "multi"
+        assert report["software"] == "cellranger-10.1.0"
+        assert report["min-crispr-umi"] == "3"
+        assert report["multiplex"] is True
+        assert report["extra"] == ["CRISPR", "Antibody"]
+        assert report["crispr_alerts"] == [{"id": "cri1"}]
+
+    def test_multi_with_gex_tab_is_not_flagged(self):
+        path = os.path.join(QA_FIXTURES_DIR, "web_summary-2.html")
+        assert "no_gex_tab" not in parse_web_summ(path)
+
     # --- unsupported format ---
 
     def test_multiome_arc_format_raises_error(self):

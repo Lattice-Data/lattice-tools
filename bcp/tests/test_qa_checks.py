@@ -809,6 +809,45 @@ class TestValidateProcessedGroup:
             "CR ERROR" in e and "9.0.1, 10.0.0, 10.1.0" in e for e in result["errors"]
         )
 
+    def test_no_gex_tab_warns_and_skips_gex_checks(self):
+        """A multi run with no GEX tab gets one warning, not chem/file errors."""
+        report = {
+            "extra": ["CRISPR"],
+            "software": "cellranger-10.1.0",
+            "sub": "multi",
+            "no_gex_tab": True,
+            "create-bam": "false",
+            "min-crispr-umi": "5",
+            "crispr_alerts": [{"id": "cri1"}],
+            "CRISPR_reads": 10,
+        }
+        proc_files = [
+            "proj/g/processed/cellranger/run/outs/config.csv",
+            "proj/g/processed/cellranger/run/outs/vdj_reference/reference.json",
+        ]
+        result = validate_processed_group(
+            "G1", proc_files, report, {"G1": {"CRISPR": 7}}
+        )
+        warnings = [e for e in result["errors"] if e.startswith("CR WARNING")]
+        assert warnings == [
+            "CR WARNING: G1 has no Gene Expression tab in web_summary.html; "
+            "chemistry, reference, intron, create-bam and expected-files "
+            "checks skipped"
+        ]
+        # Checks that need the GEX tab are skipped ...
+        assert not any("create-bam is" in e for e in result["errors"])
+        assert result["proc_missing"] == []
+        assert result["process_extra"] == []
+        # ... the rest still run.
+        assert any("min-crispr-umi" in e for e in result["errors"])
+        assert any("READ COUNT ERROR: G1 CRISPR" in e for e in result["errors"])
+        assert result["alerts"] == [{"group": "G1", "modality": "CRI", "id": "cri1"}]
+
+    def test_no_gex_tab_still_checks_version(self):
+        report = {"extra": [], "software": "cellranger-8.0.0", "no_gex_tab": True}
+        result = validate_processed_group("G1", [], report, {})
+        assert any("version is cellranger-8.0.0" in e for e in result["errors"])
+
     def test_min_crispr_umi_error(self):
         """min-crispr-umi != 3 produces error."""
         report = {

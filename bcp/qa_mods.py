@@ -719,8 +719,17 @@ def parse_web_summ(f):
         ]:
             report[info[0]] = info[1]
     else:
-        gex_content = data["library"]["data"]["gex_tab"]["content"]
-        summary_rows = gex_content["parameters_table"]["rows"]
+        # Cell Ranger declares every library tab optional, gex_tab included. A
+        # `multi` run with no Gene Expression library (VDJ-only, say) leaves
+        # the key out (10.x) or writes it as null (9.0.1). Flag it and return
+        # what can be read without it, so validate_processed_group can warn
+        # instead of the whole order's QA stopping here.
+        gex_library_tab = data["library"]["data"].get("gex_tab")
+        if gex_library_tab:
+            summary_rows = gex_library_tab["content"]["parameters_table"]["rows"]
+        else:
+            report["no_gex_tab"] = True
+            summary_rows = []
         gex_tab = {row[0].lower(): row[1] for row in summary_rows}
         for info in [
             row for row in summary_rows if row[0] in ("Transcriptome", "Probe Set Name")
@@ -729,8 +738,10 @@ def parse_web_summ(f):
         if "sample" in data:
             report["sub"] = data["sample"]["subcommand"]
 
-    chem = gex_tab["chemistry"]
-    report["chem"] = chemistries.get(chem, chem)
+    has_gex = not report.get("no_gex_tab")
+    if has_gex:
+        chem = gex_tab["chemistry"]
+        report["chem"] = chemistries.get(chem, chem)
 
     if "library" in data:
         if (
@@ -760,9 +771,10 @@ def parse_web_summ(f):
 
     # Transcriptome from pipeline table is the canonical QA reference (overrides
     # experimental_design [gene-expression] reference when both exist).
-    report["ref"] = gex_tab["transcriptome"]
-    if chem not in ["Flex Gene Expression", "GEM-X Flex v2"]:
-        report["incl_int"] = gex_tab["include introns"].lower()
+    if has_gex:
+        report["ref"] = gex_tab["transcriptome"]
+        if chem not in ["Flex Gene Expression", "GEM-X Flex v2"]:
+            report["incl_int"] = gex_tab["include introns"].lower()
 
     if "pipeline version" in gex_tab:
         report["software"] = gex_tab["pipeline version"]

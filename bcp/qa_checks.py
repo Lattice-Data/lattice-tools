@@ -1178,6 +1178,30 @@ def _alert_row(
     return row
 
 
+def _read_count_errors(
+    group_name: str,
+    report: dict[str, Any],
+    group_read_counts: dict[str, dict[str, int]],
+) -> list[str]:
+    """Compare each <assay>_reads in report with the raw read count for the group."""
+    errors: list[str] = []
+    for k, v in report.items():
+        if not k.endswith("_reads"):
+            continue
+        assay = k.replace("_reads", "")
+        if group_name in group_read_counts:
+            if assay in group_read_counts[group_name]:
+                v2 = group_read_counts[group_name][assay]
+                if v != v2:
+                    errors.append(
+                        f"READ COUNT ERROR: {group_name} {assay} {v} from proc,"
+                        f"{v2} from raw,{v - v2} diff"
+                    )
+        else:
+            pass  # WARNING only in notebook
+    return errors
+
+
 def validate_processed_group(
     group_name: str,
     proc_files: list[str],
@@ -1218,6 +1242,17 @@ def validate_processed_group(
         )
         sub = ""
 
+    # A `multi` run with no Gene Expression library has no chemistry, reference
+    # or include-introns to check, and what such a run should deliver is not
+    # defined, so those checks and the expected-files check are skipped.
+    no_gex_tab = bool(report.get("no_gex_tab"))
+    if no_gex_tab:
+        errors.append(
+            f"CR WARNING: {group_name} has no Gene Expression tab in "
+            "web_summary.html; chemistry, reference, intron, create-bam and "
+            "expected-files checks skipped"
+        )
+
     if sub:
         if "min-crispr-umi" in report:
             cri_umi = report["min-crispr-umi"]
@@ -1233,7 +1268,7 @@ def validate_processed_group(
                     f"CR ERROR: {group_name} include-introns is {intron} but should be true"
                 )
 
-        if "create-bam" in report:
+        if "create-bam" in report and not no_gex_tab:
             bam = report["create-bam"]
             if chem != "flex" and bam != "true":
                 errors.append(
@@ -1282,6 +1317,15 @@ def validate_processed_group(
             )
         for a in sample.get("alerts", []):
             alerts.append(_alert_row(group_name, a["modality"], "sample", sample_id, a))
+
+    if no_gex_tab:
+        errors.extend(_read_count_errors(group_name, report, group_read_counts))
+        return {
+            "errors": errors,
+            "alerts": alerts,
+            "proc_missing": proc_missing,
+            "process_extra": process_extra,
+        }
 
     if sub == "multi" and software in cellranger_expected:
         if chem == "flex":
@@ -1444,20 +1488,7 @@ def validate_processed_group(
     if extra_files:
         process_extra.extend(extra_files)
 
-    for k, v in report.items():
-        if not k.endswith("_reads"):
-            continue
-        assay = k.replace("_reads", "")
-        if group_name in group_read_counts:
-            if assay in group_read_counts[group_name]:
-                v2 = group_read_counts[group_name][assay]
-                if v != v2:
-                    errors.append(
-                        f"READ COUNT ERROR: {group_name} {assay} {v} from proc,"
-                        f"{v2} from raw,{v - v2} diff"
-                    )
-        else:
-            pass  # WARNING only in notebook
+    errors.extend(_read_count_errors(group_name, report, group_read_counts))
 
     if "Probe Set Name" in report:
         if report["Probe Set Name"] not in VALID_PROBES:
