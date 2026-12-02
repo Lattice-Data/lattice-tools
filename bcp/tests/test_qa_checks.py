@@ -837,7 +837,15 @@ class TestValidateProcessedGroup:
         # ... the rest still run.
         assert any("min-crispr-umi" in e for e in result["errors"])
         assert any("READ COUNT ERROR: G1 CRI " in e for e in result["errors"])
-        assert result["alerts"] == [{"group": "G1", "modality": "CRI", "id": "cri1"}]
+        assert result["alerts"] == [
+            {
+                "group": "G1",
+                "modality": "CRI",
+                "scope": "library",
+                "sample": "",
+                "id": "cri1",
+            }
+        ]
 
     def test_no_gex_tab_still_checks_version(self):
         report = {"extra": [], "software": "cellranger-8.0.0", "no_gex_tab": True}
