@@ -632,3 +632,126 @@ def test_trimmed_fastq_refuses_alias_collisions(
     assert _run_trimmed(client, [], tmp_path) == 1
     assert "Alias collisions" in capsys.readouterr().err
     assert client.get_object_calls == []
+
+
+# --- review findings ---------------------------------------------------------
+
+
+def test_console_folder_marker_is_no_pipeline(tmp_path: Path) -> None:
+    keys, bodies = _starsolo_order()
+    keys += [f"{PROJ}ORDER_A/GRP_1/processed/", f"{PROJ}ORDER_A/GRP_1/processed/x/"]
+    assert pipeline_for_key(f"{PROJ}ORDER_A/GRP_1/processed/x/") is None
+    assert _run_h5(_client(keys, bodies), [], tmp_path) == 0
+    rows = _rows(tmp_path / "ORDER_A_h5_info.tsv")
+    assert _uri(_ss_h5("ORDER_A", "GRP_1")) in rows
+
+
+def test_console_folder_marker_in_reseq_scan() -> None:
+    order = _order(f"{PROJ}ORDER_A/", primary=True)
+    folders = scan_order_folders(
+        order, _listed(f"{PROJ}ORDER_A/GRP_1/processed/", _ss_h5("ORDER_A", "GRP_1"))
+    )
+    assert folders.pipelines == {"GRP_1": {"starsolo"}}
+
+
+def test_reseq_pipeline_flag_skips_duplicates_of_the_other_pipeline(
+    tmp_path: Path,
+) -> None:
+    # GRP_2 has Cell Ranger output in both orders, but --pipeline starsolo
+    # reads none of it.
+    keys, bodies = _reseq_pair()
+    keys += [
+        _cr_h5("ORDER_A", "GRP_2"),
+        _cr_h5("ORDER_B", "GRP_2"),
+    ]
+    argv = [*RESEQ, "--pipeline", "starsolo"]
+    assert _run_h5(_client(keys, bodies), argv, tmp_path) == 0
+    main_order = _order(f"{PROJ}ORDER_A/", primary=True)
+    reseq = _order(f"{PROJ}ORDER_B/")
+    folders = [
+        scan_order_folders(main_order, _listed(_cr_h5("ORDER_A", "GRP_2"))),
+        scan_order_folders(reseq, _listed(_cr_h5("ORDER_B", "GRP_2"))),
+    ]
+    check_single_processed(folders, {}, "starsolo")
+    with pytest.raises(OrderError):
+        check_single_processed(folders, {}, None)
+
+
+def test_left_out_new_group_with_two_pipelines_needs_no_choice(tmp_path: Path) -> None:
+    keys, bodies = _reseq_pair()
+    keys += [_cr_h5("ORDER_B", "GRP_9"), _ss_h5("ORDER_B", "GRP_9")]
+    # GRP_1 still needs a choice; GRP_9 is new and left out by default.
+    argv = [*RESEQ, "--pipeline", "starsolo"]
+    assert _run_h5(_client(keys, bodies), argv, tmp_path) == 0
+    assert _run_h5(_client(keys, bodies), RESEQ, tmp_path) == 1
+
+
+def test_left_out_new_group_alone_does_not_stop_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    keys = [
+        _cr_h5("ORDER_A", "GRP_1"),
+        f"{PROJ}ORDER_A/GRP_1/raw/A_R1_001.fastq.gz",
+        _cr_h5("ORDER_B", "GRP_9"),
+        _ss_h5("ORDER_B", "GRP_9"),
+    ]
+    assert _run_h5(_client(keys), RESEQ, tmp_path) == 0
+    assert "both Cell Ranger and STARsolo" not in capsys.readouterr().err
+    with_new = [*RESEQ, "--resequencing-contains-new", "true"]
+    assert _run_h5(_client(keys), with_new, tmp_path) == 1
+
+
+def test_reseq_misplaced_processed_is_refused_not_dropped(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    keys, bodies = _reseq_pair()
+    keys.append(
+        f"{PROJ}ORDER_B/GRP_1/extra/processed/cellranger/R/outs/per_sample_outs/"
+        f"S1/{CR_H5}"
+    )
+    argv = [*RESEQ, "--pipeline", "cellranger"]
+    assert _run_h5(_client(keys, bodies), argv, tmp_path) == 1
+    assert "not in the 10x layout" in capsys.readouterr().err
+
+
+def test_trimmed_skips_processed_and_keeps_sample_stems() -> None:
+    assert not is_trimmed_fastq(
+        "o/G/processed/starsolo/Run/trimmed/L1_S1_L001_R1_001.fastq.gz"
+    )
+    assert is_trimmed_fastq("o/G/trimmed/Lib_Sample1_S1_L001_R1_001.fastq.gz")
+    assert not is_trimmed_fastq("o/G/trimmed/Lib_UNMATCHED_S1_L001_R1_001.fastq.gz")
+
+
+def test_one_failure_entry_per_h5() -> None:
+    key = _ss_h5("ORDER_A", "GRP_1")
+    client = _client([key])
+    client._crc_by_key.clear()  # the CRC fails too
+    summary = extract_h5(
+        client,
+        BUCKET,
+        f"{PROJ}ORDER_A/",
+        "/dev/null",
+        lab="example-lab",
+        do_introspect=False,
+        do_md5=False,
+        show_progress=False,
+    )
+    assert [f[0] for f in summary.failures] == [key]
+    assert "derived_from:" in summary.failures[0][2]
+    assert summary.failures[0][1]
+
+
+def test_narrow_prefix_does_not_report_every_input_missing() -> None:
+    keys, bodies = _starsolo_order()
+    summary = extract_h5(
+        _client(keys, bodies),
+        BUCKET,
+        _ss_run("ORDER_A", "GRP_1"),
+        "/dev/null",
+        lab="example-lab",
+        do_introspect=False,
+        do_md5=False,
+        show_progress=False,
+    )
+    assert summary.total == 1
+    assert not any("that STAR read" in w for w in summary.warnings)

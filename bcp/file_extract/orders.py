@@ -365,7 +365,8 @@ def scan_order_folders(
         ):
             continue
         group_ids.add(parts[0])
-        if len(parts) >= 3 and parts[1] == "processed":
+        # A folder marker (key ending in "/") is no pipeline's output.
+        if len(parts) >= 3 and parts[1] == "processed" and parts[-1]:
             pipelines.setdefault(parts[0], set()).add(_pipeline_below_processed(parts))
     return OrderFolders(
         order,
@@ -387,6 +388,7 @@ def pipelines_by_group(folders: Sequence[OrderFolders]) -> dict[str, set[str]]:
 def check_single_processed(
     folders: Sequence[OrderFolders],
     chosen: Mapping[str, str] | None = None,
+    requested: str | None = None,
 ) -> None:
     """Refuse a shared GroupID with one pipeline's output in two orders.
 
@@ -398,8 +400,9 @@ def check_single_processed(
     output in another is allowed: ``--pipeline`` picks between them.
 
     ``chosen`` (GroupID -> pipeline) limits the check to the pipeline that
-    will be extracted; a GroupID it does not name is checked for every
-    pipeline. Raises one OrderError naming every such GroupID and its folders.
+    will be extracted. A GroupID it does not name is checked for
+    ``requested`` (``--pipeline``) when given, since no other pipeline's
+    output will be read, and otherwise for every pipeline. Raises one OrderError naming every such GroupID and its folders.
     """
     if not folders or not folders[0].order.is_primary:
         raise ValueError("check_single_processed() needs the main order first")
@@ -409,7 +412,12 @@ def check_single_processed(
         spanning = [f for f in folders if gid in f.group_ids]
         if len(spanning) < 2:
             continue
-        wanted = [chosen[gid]] if chosen and gid in chosen else list(PIPELINES)
+        if chosen and gid in chosen:
+            wanted = [chosen[gid]]
+        elif requested:
+            wanted = [requested]
+        else:
+            wanted = list(PIPELINES)
         for pipeline in wanted:
             with_output = [
                 f.order for f in spanning if pipeline in f.pipelines.get(gid, ())

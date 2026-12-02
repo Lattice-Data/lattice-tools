@@ -57,7 +57,6 @@ from .orders import (
     Routing,
     check_layout,
     check_single_processed,
-    group_id_for,
     is_order_level_folder,
     parse_order_prefixes,
     pipelines_by_group,
@@ -754,7 +753,16 @@ def _select_order_targets(
     is a choice --pipeline must make. Raises PipelineError, before any file is
     read, when that choice is needed and was not given.
     """
-    choice = choose_pipelines(pipelines_by_group(folders), args.pipeline)
+    present = pipelines_by_group(folders)
+    choice = choose_pipelines(present, args.pipeline)
+    if not args.resequencing_contains_new:
+        # GroupIDs new to the main order are left out unread, so their
+        # pipeline needs no choice. Any one keeps their files counted.
+        main_groups = folders[0].group_ids
+        for gid, pipelines in list(choice.ambiguous.items()):
+            if gid not in main_groups:
+                del choice.ambiguous[gid]
+                choice.chosen[gid] = pipelines[0]
     if choice.ambiguous:
 
         def describe(gid: str) -> str:
@@ -772,13 +780,15 @@ def _select_order_targets(
         warnings.append(missing_pipeline_warning(len(choice.missing), args.pipeline))
 
     def group_of(order: OrderPrefix) -> Callable[[str], str | None]:
-        # A folder that is never a GroupID gives None, so its h5s are kept for
-        # check_layout to refuse rather than dropped here.
+        # Only {GroupID}/processed/... has a GroupID here. Anything else (a
+        # folder that is never a GroupID, processed/ deeper down) gives None,
+        # so its h5s are kept for check_layout to refuse, not dropped here.
         def gid(key: str) -> str | None:
-            found = group_id_for(key, order.prefix)
-            if not found or found in STRUCTURAL_FOLDERS:
+            parts = key[len(order.prefix) :].split("/")
+            found = parts[0]
+            if len(parts) < 3 or parts[1] != "processed" or not found:
                 return None
-            if is_order_level_folder(found):
+            if found in STRUCTURAL_FOLDERS or is_order_level_folder(found):
                 return None
             return found
 
@@ -876,7 +886,7 @@ def _run_h5_orders(args: argparse.Namespace) -> int:
     check_layout(listings, PROCESSED_LAYOUT)
     # A GroupID in the main and a re-sequencing order must have the chosen
     # pipeline's output in one processed/.
-    check_single_processed(folders, chosen)
+    check_single_processed(folders, chosen, args.pipeline)
     routing = route(
         listings,
         main_group_ids=folders[0].group_ids,

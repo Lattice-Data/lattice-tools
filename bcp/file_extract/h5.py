@@ -175,8 +175,11 @@ def pipeline_for_key(key: str) -> str | None:
 
     ``processed/starsolo/...`` is STARsolo; any other folder there, or a file
     sitting directly in ``processed/``, is Cell Ranger. None when the key has
-    no ``processed/`` segment.
+    no ``processed/`` segment, and for a folder marker (a key ending in ``/``,
+    as the S3 console writes), which is no pipeline's output.
     """
+    if key.endswith("/"):
+        return None
     parts = key.split("/")
     idx = _processed_index(parts)
     if idx is None:
@@ -777,7 +780,9 @@ def extract_h5(
         )
         warnings.extend(probe.warnings)
         if known_fastq_names is None:
-            known_fastq_names = fastq_basenames(listed)
+            # A prefix below the GroupID (e.g. its processed/) lists no FASTQs;
+            # then nothing can be checked, rather than every input "missing".
+            known_fastq_names = fastq_basenames(listed) or None
     summary = RunSummary(total=len(targets), warnings=warnings)
     if not targets:
         return summary
@@ -794,6 +799,9 @@ def extract_h5(
         retries=retries,
         known_fastq_names=known_fastq_names,
     )
+    # One Failures entry per h5: a derived_from failure joins the file's own.
+    derived_failures = {key: detail for key, _crc, detail in summary.failures}
+    summary.failures.clear()
     columns = h5_columns(
         do_introspect=do_introspect,
         do_genome=do_genome,
@@ -877,10 +885,12 @@ def extract_h5(
                     summary.md5_ok += 1
                 if do_introspect and not h5_err and not crc_err:
                     summary.enrichment_ok += 1
-                if crc_err or h5_err or md5_err:
-                    summary.failures.append(
-                        (key, crc_err, failure_detail(h5_err, md5_err))
-                    )
+                detail = failure_detail(h5_err, md5_err)
+                derived_err = derived_failures.pop(key, "")
+                if derived_err:
+                    detail = f"{detail}; {derived_err}" if detail else derived_err
+                if crc_err or detail:
+                    summary.failures.append((key, crc_err, detail))
         except BaseException:
             # Ctrl-C must not drain the queue: the executor's __exit__ would
             # run every queued file, md5 streams included, to completion. Only

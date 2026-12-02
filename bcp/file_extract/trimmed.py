@@ -25,7 +25,6 @@ from typing import Any
 from .constants import SEQUENCE_FILE_COLUMNS, TRIMMED_FASTQ_COLUMNS
 from .cram import is_target_file as is_target_cram
 from .enrich import fetch_results
-from .fastq import is_target_file as is_target_fastq
 from .models import ListedObject, RunSummary
 from .s3_utils import s3_uri_for
 from .sheets import (
@@ -49,12 +48,17 @@ _TRIMMED_NAME_RE = re.compile(
 
 
 def is_trimmed_fastq(key: str) -> bool:
-    """A deliverable FASTQ sitting directly in a ``trimmed/`` folder."""
-    if TRIMMED_SEGMENT not in key:
+    """A deliverable FASTQ sitting directly in a GroupID's ``trimmed/`` folder.
+
+    Not the fastq mode's filter: a library stem may well contain ``_sample``.
+    A ``trimmed/`` inside ``processed/`` is pipeline output, not the GroupID's.
+    """
+    if TRIMMED_SEGMENT not in key or "/processed/" in key:
         return False
-    if "/" in key.rsplit(TRIMMED_SEGMENT, 1)[1]:
+    filename = key.rsplit(TRIMMED_SEGMENT, 1)[1]
+    if "/" in filename or not filename.endswith(".fastq.gz"):
         return False
-    return is_target_fastq(key, require_raw=False)
+    return "unmatched" not in filename.lower()
 
 
 def group_dir_for(key: str) -> str:

@@ -124,7 +124,7 @@ python -m file_extract trimmed_fastq s3://example-bucket/path/to/ORDER --lab exa
 | `<order>_trimmed_SequenceFile.tsv` | One row per trimmed FASTQ, in SequenceFile column order |
 | `<order>_trimmed_fastq_info.tsv` | Diagnostics: `filename` · `s3_uri` · `read` · `size_bytes` · `crc64nvme_base64` · `read_count` · `crc_error` · `metadata_error` · `group_id` · `derived_from` |
 
-- **What matches:** `*.fastq.gz` directly inside a `trimmed/` folder, excluding names with `_sample` or `unmatched`. Subfolders such as `trimmed/fastqc/` and the trimmer's `.csv`/`.json` stats are skipped.
+- **What matches:** `*.fastq.gz` directly inside a GroupID's `trimmed/` folder, excluding names with `unmatched` (any case). Unlike FASTQ mode, a `_sample` in the name is kept, since it can be part of a library stem. Subfolders such as `trimmed/fastqc/`, any `trimmed/` under `processed/`, and the trimmer's `.csv`/`.json` stats are skipped.
 - **Enrichment:** CRC64NVME from S3 and `read_count` from the companion `-metadata.json`, as in FASTQ mode.
 - **`derived_from`:** trimmed FASTQs are a product of the raw CRAM, not a new sequencing run, so each row's `derived_from` is that CRAM's alias, `["<namespace>:<stem>.cram"]`, where `<stem>` is the FASTQ name minus `_S1_L001_R1_001.fastq.gz`. The CRAM must be in the same GroupID's `raw/`. When it is not, the cell is left blank and the run warns.
 - **No SequenceFileSet sheet.** The raw CRAM's set already describes the sequencing run.
@@ -237,7 +237,7 @@ Only the h5 matrices are in scope, as for Cell Ranger. The BAM (`star/Aligned.so
 
 #### Cell Ranger or STARsolo
 
-The pipeline that wrote an h5 is the folder right below `processed/`: `processed/starsolo/` is STARsolo, and anything else under `processed/` is Cell Ranger. A GroupID can hold both, and their default names overlap (Cell Ranger count runs also write `outs/filtered_feature_bc_matrix.h5`), so the pipeline is chosen per GroupID, never by whichever file matches a name:
+The pipeline that wrote an h5 is the folder right below `processed/`: `processed/starsolo/` is STARsolo, and anything else under `processed/` is Cell Ranger. Folder markers (keys ending in `/`, as the S3 console writes) count as neither. A GroupID can hold both, and their default names overlap (Cell Ranger count runs also write `outs/filtered_feature_bc_matrix.h5`), so the pipeline is chosen per GroupID, never by whichever file matches a name:
 
 - **Without `--pipeline`:** a GroupID with only one pipeline under `processed/` uses it. A GroupID with both stops the run with exit 1, before any per-file request and with no output written, listing those GroupIDs and asking for `--pipeline`. Presence is judged by every file under `processed/<pipeline>/`, not only matching h5s.
 - **With `--pipeline`:** only that pipeline's h5s are written. GroupIDs that have `processed/` output but none from it are counted in one warning and get no row.
@@ -363,9 +363,9 @@ error: 1 GroupID(s) have both Cell Ranger and STARsolo output under processed/, 
   GroupID GRP_001 (ORDER_A: STARsolo; ORDER_B: Cell Ranger)
 ```
 
-`--pipeline starsolo` then writes the main order's STARsolo h5, and `--pipeline cellranger` routes the re-sequencing order's Cell Ranger h5 into the main order's TSV, as for any shared GroupID.
+With `--resequencing-contains-new false` (the default), GroupIDs new to the main order are left out unread, so they never need a choice. `--pipeline starsolo` then writes the main order's STARsolo h5, and `--pipeline cellranger` routes the re-sequencing order's Cell Ranger h5 into the main order's TSV, as for any shared GroupID.
 
-A GroupID in both the main order and a re-sequencing order must have the chosen pipeline's output in exactly one `processed/` folder across those orders. Output from the other pipeline does not count. If more than one order has it (whether or not it holds the target h5), the run stops with exit 1 before any per-file request, writes no output, and prints each such GroupID with its `processed/` folders:
+A GroupID in both the main order and a re-sequencing order must have the chosen pipeline's output in exactly one `processed/` folder across those orders. Output from the other pipeline does not count, and with `--pipeline` only that pipeline is checked. If more than one order has it (whether or not it holds the target h5), the run stops with exit 1 before any per-file request, writes no output, and prints each such GroupID with its `processed/` folders:
 
 ```
 error: 1 GroupID(s) in both the main order and a re-sequencing order have one pipeline's output in more than one processed/ folder; each such GroupID must have it in exactly one:
