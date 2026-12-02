@@ -796,7 +796,7 @@ def test_starsolo_h5_outside_a_run_folder_is_not_guessed_from_raw() -> None:
     )
     assert summary.total == 1
     assert [f[0] for f in summary.failures] == [key]
-    assert any("not inside a processed/starsolo/Run_*/" in w for w in summary.warnings)
+    assert any("directly in processed/starsolo/" in w for w in summary.warnings)
 
 
 def test_resolved_run_space_separated_values_are_split() -> None:
@@ -807,3 +807,17 @@ def test_resolved_run_space_separated_values_are_split() -> None:
         "a_R2.fastq.gz",
         "b_R2.fastq.gz",
     ]
+
+
+def test_reseq_order_with_chosen_pipeline_but_no_h5_still_fails_strict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ORDER_B has an incomplete STARsolo run (no h5) for new GRP_5, plus Cell
+    # Ranger output: it is empty for --pipeline starsolo, not "other only".
+    keys, bodies = _reseq_pair()
+    keys.append(f"{_ss_run('ORDER_B', 'GRP_5')}star/Log.out")
+    argv = [*RESEQ, "--pipeline", "starsolo", "--strict"]
+    assert _run_h5(_client(keys, bodies), argv, tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "matched no files" in out
+    assert "has only Cell Ranger output" not in out

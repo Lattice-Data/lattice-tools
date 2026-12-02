@@ -815,13 +815,18 @@ def _other_pipeline_orders(
     listings: Sequence[tuple[OrderPrefix, Sequence[Any]]],
     folders: Sequence[OrderFolders],
 ) -> dict[str, str]:
-    """Orders left with no h5 only because --pipeline chose the other pipeline."""
+    """Orders left with no h5 only because --pipeline chose the other pipeline.
+
+    An order with any output of the chosen pipeline is not one of them, even
+    when none of it matched: that order really is empty for this run.
+    """
     if not args.pipeline:
         return {}
     found: dict[str, str] = {}
     for (order, selected), f in zip(listings, folders):
-        others = {p for ps in f.pipelines.values() for p in ps} - {args.pipeline}
-        if not selected and others:
+        present = {p for ps in f.pipelines.values() for p in ps}
+        others = present - {args.pipeline}
+        if not selected and others and args.pipeline not in present:
             found[order.cro_order] = sorted(others)[0]
     return found
 

@@ -248,7 +248,7 @@ The pipeline that wrote an h5 is the folder right below `processed/`: `processed
 A STARsolo h5's `derived_from` is the FASTQs listed on the `r1_files` and `r2_files` lines of its run's `star/resolved_run.txt`, each written as `<lab>:<basename>`, sorted and without duplicates. Those are the files STAR actually read: the `trimmed/` FASTQs when the pipeline trimmed, the `raw/` FASTQs otherwise, and FASTQs it pooled from sibling orders.
 
 - **Values** are split on commas and on whitespace, and each path is reduced to its basename.
-- **An h5 not inside a `processed/starsolo/Run_*/` folder** has no `resolved_run.txt` to read, so it is treated as below.
+- **An h5 directly in `processed/starsolo/`**, not in a run folder, has no `resolved_run.txt` to read, so it is treated as below. Any folder there counts as the run folder, and its `star/resolved_run.txt` is read.
 - **Missing or unreadable file, or no FASTQs listed:** `derived_from` is `[]`, never a guess from `raw/`, the run warns, and the h5 is listed under failures, so `--strict` exits 1.
 - **Inputs not found in any order searched:** they stay in `derived_from`, and one warning per run names them. That usually means STAR pooled reads from an order not passed with `--resequencing-orders`.
 

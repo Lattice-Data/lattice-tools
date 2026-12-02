@@ -636,7 +636,7 @@ def derived_from_cells(
         run_prefix = starsolo_run_prefix(key)
         if run_prefix is None and pipeline_for_key(key) == PIPELINE_STARSOLO:
             # No Run_* folder, so no resolved_run.txt: never guess from raw/.
-            reason = "is not inside a processed/starsolo/Run_*/ folder"
+            reason = "sits directly in processed/starsolo/, not in a run folder"
             summary.warnings.append(
                 f"derived_from is empty for STARsolo h5 {key!r}: it {reason}"
             )
