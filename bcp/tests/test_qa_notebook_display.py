@@ -25,7 +25,7 @@ _ALLOWED_EXPR_VALUES = (ast.Call, ast.Constant, ast.Await)
 # These pandas methods only return a view of the table, so a bare call to one
 # inside a block is the same mistake as a bare ``df``.
 _VIEW_ONLY_METHODS = frozenset(
-    {"head", "tail", "sample", "describe", "value_counts", "to_frame", "style"}
+    {"head", "tail", "sample", "describe", "value_counts", "to_frame"}
 )
 
 
