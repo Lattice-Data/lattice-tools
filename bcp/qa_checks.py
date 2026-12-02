@@ -29,6 +29,7 @@ from qa_constants import (
     SEAHUB_TRIM_TO_BARE_SUFFIX,
     SEAHUB_BARE_OPTIONAL,
     WEB_SUMMARY_ALERT_TABS,
+    WEB_SUMMARY_SAMPLE_ALERT_TABS,
 )
 from qa_mods import (
     cellranger_expected,
@@ -1156,6 +1157,27 @@ def check_extra_raw_files(
     return extra
 
 
+def _alert_row(
+    group_name: str, modality: str, scope: str, sample: str, alert: dict[str, Any]
+) -> dict[str, Any]:
+    """
+    One row of the process alerts table.
+
+    "scope" says where Cell Ranger raised the alert: for the whole library or
+    for one sample. It is not called "level" because every alert already
+    carries Cell Ranger's own "level" (WARN or ERROR). QA's four columns come
+    first and are never overwritten by a field of the same name in the alert.
+    """
+    row = {
+        "group": group_name,
+        "modality": modality,
+        "scope": scope,
+        "sample": sample,
+    }
+    row.update((k, v) for k, v in alert.items() if k not in row)
+    return row
+
+
 def validate_processed_group(
     group_name: str,
     proc_files: list[str],
@@ -1164,7 +1186,9 @@ def validate_processed_group(
 ) -> dict[str, Any]:
     """
     Validate one group's processed (cellranger) outputs against report and expected files.
-    Caller provides report from parse_web_summ + parse_met_summ.
+    Caller provides report from parse_web_summ (merged with
+    merge_web_summary_reports when the group has several web summaries) +
+    parse_met_summ.
     Returns dict with keys: errors, alerts, proc_missing (list of dicts), process_extra (list).
     """
     errors: list[str] = []
@@ -1223,7 +1247,7 @@ def validate_processed_group(
         )
     for tab_key, modality in WEB_SUMMARY_ALERT_TABS.items():
         for a in report.get(tab_key.removesuffix("_tab") + "_alerts", []):
-            alerts.append({"group": group_name, "modality": modality, **a})
+            alerts.append(_alert_row(group_name, modality, "library", "", a))
     # Tabs not in WEB_SUMMARY_ALERT_TABS (e.g. added by a newer Cell Ranger):
     # report their alerts under the raw tab key and warn so the tab gets listed.
     for tab_key, tab_alerts in report.get("unknown_alert_tabs", {}).items():
@@ -1238,7 +1262,26 @@ def validate_processed_group(
             "add it to WEB_SUMMARY_ALERT_TABS"
         )
         for a in tab_alerts:
-            alerts.append({"group": group_name, "modality": tab_key, **a})
+            alerts.append(_alert_row(group_name, tab_key, "library", "", a))
+    if "per_sample_error" in report:
+        errors.append(
+            f"CR WARNING: {group_name} sample alerts not checked: per_sample in "
+            f"web_summary.html could not be read ({report['per_sample_error']})"
+        )
+    for sample in report.get("per_sample", []):
+        sample_id = sample["sample"]
+        for tab_key in sample.get("unreadable_tabs", []):
+            modality = WEB_SUMMARY_SAMPLE_ALERT_TABS.get(tab_key)
+            if modality is None:
+                reason = f"{tab_key} in web_summary.html is not a tab QA knows"
+            else:
+                reason = f"{tab_key} in web_summary.html has no alerts list"
+            errors.append(
+                f"CR WARNING: {group_name} sample {sample_id or '(no id)'} "
+                f"{modality or tab_key} alerts not checked: {reason}"
+            )
+        for a in sample.get("alerts", []):
+            alerts.append(_alert_row(group_name, a["modality"], "sample", sample_id, a))
 
     if sub == "multi" and software in cellranger_expected:
         if chem == "flex":

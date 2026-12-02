@@ -4,6 +4,7 @@ QA parsing helpers. Constants live in qa_constants; re-exported here for backwar
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import tempfile
@@ -36,6 +37,7 @@ from qa_constants import (
     SEAHUB_STEM_RE,
     SEAHUB_TRIM_SUFFIXES,
     WEB_SUMMARY_ALERT_TABS,
+    WEB_SUMMARY_SAMPLE_ALERT_TABS,
     cellranger_expected,
     cellranger_ignore,
     chemistries,
@@ -65,6 +67,7 @@ __all__ = [
     "valid_assays",
     "parse_met_summ",
     "parse_web_summ",
+    "merge_web_summary_reports",
     "grab_trimmer_stats",
     "parse_raw_filename",
     "load_files_from_manifest",
@@ -601,6 +604,92 @@ def _tab_alerts(tab):
     return None
 
 
+def _parse_sample_alerts(data):
+    """
+    Collect sample-level alerts from a cellranger multi web summary's JSON.
+
+    Returns one dict per entry of data["per_sample"]:
+      sample           sample id ("" when the JSON gives none)
+      alerts           alert dicts, each with its "modality" label added
+      unreadable_tabs  tabs whose alerts could not be read: a known tab that
+                       has data but no alerts list, or a tab QA does not know
+    """
+    samples = []
+    for entry in data.get("per_sample") or []:
+        sample_data = entry.get("data") or {}
+        # 10.x keeps the id at data["id"]; 9.0.1 keeps it in header_info.
+        sample_id = sample_data.get("id")
+        if sample_id in (None, ""):
+            sample_id = (sample_data.get("header_info") or {}).get("Sample ID")
+        sample = {
+            "sample": "" if sample_id is None else str(sample_id),
+            "alerts": [],
+            "unreadable_tabs": [],
+        }
+        for tab_key, value in sample_data.items():
+            if not tab_key.endswith(("_tab", "_tabs")) or not value:
+                continue
+            modality = WEB_SUMMARY_SAMPLE_ALERT_TABS.get(tab_key)
+            if modality is None:
+                # A tab Cell Ranger added that QA does not list yet. Record it
+                # so validate_processed_group warns, instead of its alerts
+                # being dropped unseen.
+                sample["unreadable_tabs"].append(tab_key)
+                continue
+            # cell_annotation_tabs (10.1.0) is a list of tabs; the rest hold one.
+            tabs = value if isinstance(value, list) else [value]
+            for tab in tabs:
+                if not tab:
+                    continue
+                tab_alerts = _tab_alerts(tab)
+                if tab_alerts is None:
+                    if tab_key not in sample["unreadable_tabs"]:
+                        sample["unreadable_tabs"].append(tab_key)
+                    continue
+                sample["alerts"].extend({**a, "modality": modality} for a in tab_alerts)
+        samples.append(sample)
+    return samples
+
+
+def merge_web_summary_reports(reports):
+    """
+    Combine the parse_web_summ reports of every web_summary.html in one group.
+
+    A multi run writes one web summary per sample, each repeating the
+    same library section and holding its own sample. The first report supplies
+    the run metadata and the library-level alerts, so those are counted once
+    per group; the others add only their samples. A sample id that appears
+    more than once (one file listing every sample) is reported once, keeping
+    every distinct alert from each copy. The inputs are not modified.
+    """
+    if not reports:
+        return {}
+    merged = copy.deepcopy(reports[0])
+    samples = []
+    by_id = {}
+    for report in reports:
+        if "per_sample_error" in report:
+            merged.setdefault("per_sample_error", report["per_sample_error"])
+        for sample in report.get("per_sample", []):
+            sample_id = sample["sample"]
+            kept = by_id.get(sample_id) if sample_id else None
+            if kept is None:
+                # Without an id two entries can only be told apart by content.
+                if not sample_id and sample in samples:
+                    continue
+                kept = copy.deepcopy(sample)
+                samples.append(kept)
+                if sample_id:
+                    by_id[sample_id] = kept
+                continue
+            for key in ("alerts", "unreadable_tabs"):
+                kept[key].extend(x for x in sample[key] if x not in kept[key])
+    merged.pop("per_sample", None)
+    if samples:
+        merged["per_sample"] = samples
+    return merged
+
+
 def parse_web_summ(f):
     report = {"extra": [], "alerts": []}
     data = None
@@ -709,6 +798,17 @@ def parse_web_summ(f):
 
     if "summary" in data:
         report["gex_alerts"] = data["summary"]["alarms"]["alarms"]
+
+    # Sample-level alerts were not read before TOOLS-401, so a per_sample
+    # section in a shape QA does not expect must not stop QA for the order:
+    # record it and let validate_processed_group warn.
+    try:
+        samples = _parse_sample_alerts(data)
+    except Exception as exc:
+        report["per_sample_error"] = repr(exc)
+    else:
+        if samples:
+            report["per_sample"] = samples
 
     # Some web summaries give the bare version ("10.1.0", seen on 10.1.0
     # `count` runs) where others give "cellranger-10.1.0". QA compares against

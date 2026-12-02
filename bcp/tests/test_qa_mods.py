@@ -22,6 +22,7 @@ from qa_mods import (
     parse_pct_pf_q30_from_lines,
     parse_pct_pf_q30_from_text,
     make_read_partner,
+    merge_web_summary_reports,
     normalize_raw_assay,
     parse_met_summ,
     parse_raw_filename,
@@ -1390,6 +1391,408 @@ class TestParseWebSumm:
         path = os.path.join(QA_FIXTURES_DIR, "web_summary-1.html")
         with pytest.raises((ValueError, KeyError)):
             parse_web_summ(path)
+
+
+def _write_multi_web_summary(path, per_sample, library_gex_alerts=()):
+    """Write a synthetic cellranger multi web summary with the given samples."""
+    import json
+
+    data = {
+        "sample": {"subcommand": "multi"},
+        "library": {
+            "data": {
+                "header_info": {"Pipeline Version": "cellranger-10.0.0"},
+                "gex_tab": {
+                    "content": {
+                        "parameters_table": {
+                            "rows": [
+                                ["Chemistry", "Single Cell 5' R2-only v3"],
+                                ["Include Introns", "true"],
+                                ["Transcriptome", "GRCh38-BCP-v48"],
+                            ]
+                        }
+                    },
+                    "alerts": list(library_gex_alerts),
+                },
+            }
+        },
+        "per_sample": per_sample,
+    }
+    path.write_text(f"<html><script>const data = {json.dumps(data)}</script></html>")
+    return str(path)
+
+
+class TestParseWebSummSampleAlerts:
+    """Sample-level alerts (data["per_sample"][i]["data"]["<tab>"]["alerts"])."""
+
+    def test_alerts_on_one_sample(self, tmp_path):
+        """Alerts that sit only at sample level are parsed, with the sample id."""
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [
+                {
+                    "data": {
+                        "id": "S1",
+                        "gex_tab": {"alerts": [{"id": "low_cells", "level": "WARN"}]},
+                        "antibody_tab": {"alerts": [{"id": "ab1", "level": "ERROR"}]},
+                    }
+                }
+            ],
+        )
+        report = parse_web_summ(path)
+        assert report["gex_alerts"] == []
+        assert report["per_sample"] == [
+            {
+                "sample": "S1",
+                "alerts": [
+                    {"modality": "GEX", "id": "low_cells", "level": "WARN"},
+                    {"modality": "ADT", "id": "ab1", "level": "ERROR"},
+                ],
+                "unreadable_tabs": [],
+            }
+        ]
+
+    def test_alerts_on_several_samples(self, tmp_path):
+        """Each sample in one web summary keeps its own alerts."""
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [
+                {"data": {"id": "S1", "gex_tab": {"alerts": [{"id": "a"}]}}},
+                {"data": {"id": "S2", "gex_tab": {"alerts": []}}},
+                {"data": {"id": "S3", "crispr_tab": {"alerts": [{"id": "c"}]}}},
+            ],
+        )
+        samples = parse_web_summ(path)["per_sample"]
+        assert [s["sample"] for s in samples] == ["S1", "S2", "S3"]
+        assert samples[0]["alerts"] == [{"modality": "GEX", "id": "a"}]
+        assert samples[1]["alerts"] == []
+        assert samples[2]["alerts"] == [{"modality": "CRI", "id": "c"}]
+
+    def test_every_sample_tab_gets_its_modality(self, tmp_path):
+        from qa_constants import WEB_SUMMARY_SAMPLE_ALERT_TABS
+
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [
+                {
+                    "data": {
+                        "id": "S1",
+                        **{
+                            tab: {"alerts": [{"id": tab}]}
+                            for tab in WEB_SUMMARY_SAMPLE_ALERT_TABS
+                        },
+                    }
+                }
+            ],
+        )
+        alerts = parse_web_summ(path)["per_sample"][0]["alerts"]
+        assert {(a["id"], a["modality"]) for a in alerts} == set(
+            WEB_SUMMARY_SAMPLE_ALERT_TABS.items()
+        )
+
+    def test_sample_id_from_9_0_1_header_info(self, tmp_path):
+        """9.0.1 keeps the sample id in header_info, not data["id"]."""
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [
+                {
+                    "data": {
+                        "header_info": {"Sample ID": "S9"},
+                        "cell_annotation_tab": {"alerts": [{"id": "ca"}]},
+                    }
+                }
+            ],
+        )
+        assert parse_web_summ(path)["per_sample"] == [
+            {
+                "sample": "S9",
+                "alerts": [{"modality": "CellAnnotate", "id": "ca"}],
+                "unreadable_tabs": [],
+            }
+        ]
+
+    def test_absent_tabs_and_missing_alerts_list(self, tmp_path):
+        """A null tab is skipped; a tab with data but no alerts list is recorded."""
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [
+                {
+                    "data": {
+                        "id": "S1",
+                        "vdj_t_tab": None,
+                        "gex_tab": {"content": {}},
+                        "antibody_tab": {"content": {}, "alerts": None},
+                        "crispr_tab": {"alerts": [{"id": "c"}]},
+                    }
+                }
+            ],
+        )
+        sample = parse_web_summ(path)["per_sample"][0]
+        assert sample["unreadable_tabs"] == ["gex_tab", "antibody_tab"]
+        assert sample["alerts"] == [{"modality": "CRI", "id": "c"}]
+
+    def test_10_1_0_cell_annotation_tabs_list(self, tmp_path):
+        """10.1.0 writes cell_annotation_tabs, a list of tabs, some null."""
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [
+                {
+                    "data": {
+                        "id": "S1",
+                        "cell_annotation_tabs": [
+                            {"alerts": [{"title": "Cell annotation failed"}]},
+                            None,
+                            {"alerts": [{"title": "second"}]},
+                        ],
+                    }
+                }
+            ],
+        )
+        sample = parse_web_summ(path)["per_sample"][0]
+        assert sample["alerts"] == [
+            {"modality": "CellAnnotate", "title": "Cell annotation failed"},
+            {"modality": "CellAnnotate", "title": "second"},
+        ]
+        assert sample["unreadable_tabs"] == []
+
+    def test_unknown_sample_tab_is_recorded(self, tmp_path):
+        """A sample tab QA does not list is recorded, not dropped unseen."""
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [
+                {
+                    "data": {
+                        "id": "S1",
+                        "new_thing_tab": {"alerts": [{"title": "x"}]},
+                        "other_tab": None,
+                    }
+                }
+            ],
+        )
+        sample = parse_web_summ(path)["per_sample"][0]
+        assert sample["unreadable_tabs"] == ["new_thing_tab"]
+        assert sample["alerts"] == []
+
+    @pytest.mark.parametrize(
+        "tab",
+        [
+            ["not", "a", "tab"],
+            "text",
+            True,
+            {"alerts": [None]},
+            {"alerts": ["text"]},
+            {"alerts": {"title": "x"}},
+        ],
+    )
+    def test_tab_in_unexpected_shape_is_recorded(self, tmp_path, tab):
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [{"data": {"id": "S1", "gex_tab": tab}}],
+        )
+        sample = parse_web_summ(path)["per_sample"][0]
+        assert sample["unreadable_tabs"] == ["gex_tab"]
+        assert sample["alerts"] == []
+
+    @pytest.mark.parametrize(
+        "per_sample",
+        [
+            {"data": {}},
+            ["text"],
+            [{"data": ["x"]}],
+            [{"data": {"header_info": "text", "gex_tab": {"alerts": []}}}],
+        ],
+    )
+    def test_unexpected_per_sample_shape_does_not_raise(self, tmp_path, per_sample):
+        """A per_sample section QA cannot walk is recorded; the rest still parses."""
+        path = _write_multi_web_summary(tmp_path / "web_summary.html", per_sample)
+        report = parse_web_summ(path)
+        assert report["per_sample_error"]
+        assert "per_sample" not in report
+        assert report["software"] == "cellranger-10.0.0"
+
+    def test_sample_id_is_always_a_string(self, tmp_path):
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [{"data": {"id": 0}}, {"data": {"id": ["a"]}}, {"data": {}}],
+        )
+        samples = parse_web_summ(path)["per_sample"]
+        assert [s["sample"] for s in samples] == ["0", "['a']", ""]
+
+    def test_alert_field_cannot_replace_modality(self, tmp_path):
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [{"data": {"id": "S1", "gex_tab": {"alerts": [{"modality": "X"}]}}}],
+        )
+        assert parse_web_summ(path)["per_sample"][0]["alerts"] == [{"modality": "GEX"}]
+
+    def test_no_per_sample_adds_no_key(self):
+        """The count-style web summary has no per_sample section."""
+        path = os.path.join(QA_FIXTURES_DIR, "web_summary.html")
+        assert "per_sample" not in parse_web_summ(path)
+
+    def test_9_0_1_fixture_cell_annotation_tab_is_read(self):
+        """The 9.0.1 fixture's sample has gex, crispr and cell_annotation tabs."""
+        import json
+
+        from qa_constants import WEB_SUMMARY_SAMPLE_ALERT_TABS
+
+        path = os.path.join(QA_FIXTURES_DIR, "web_summary-2.html")
+        samples = parse_web_summ(path)["per_sample"]
+        text = open(path).read()
+        marker = "const data = "
+        data, _ = json.JSONDecoder().raw_decode(text, text.find(marker) + len(marker))
+        sample_id = data["per_sample"][0]["data"]["header_info"]["Sample ID"]
+        assert sample_id
+        assert samples == [{"sample": sample_id, "alerts": [], "unreadable_tabs": []}]
+        # Every sample tab Cell Ranger wrote is one QA knows about, so
+        # cell_annotation_tab (sample level only) is not dropped unseen.
+        tab_keys = {k for k in data["per_sample"][0]["data"] if k.endswith("_tab")}
+        assert "cell_annotation_tab" in tab_keys
+        assert tab_keys <= set(WEB_SUMMARY_SAMPLE_ALERT_TABS)
+
+    def test_10_x_fixture_sample_id(self):
+        """10.x keeps the sample id at data["id"]."""
+        import json
+
+        path = os.path.join(QA_FIXTURES_DIR, "web_summary-flex-v2.html")
+        text = open(path).read()
+        marker = "const data = "
+        data, _ = json.JSONDecoder().raw_decode(text, text.find(marker) + len(marker))
+        sample_id = data["per_sample"][0]["data"]["id"]
+        assert sample_id
+        assert parse_web_summ(path)["per_sample"] == [
+            {"sample": sample_id, "alerts": [], "unreadable_tabs": []}
+        ]
+
+
+class TestMergeWebSummaryReports:
+    """One group, several web_summary.html files (9.0.1: one per sample)."""
+
+    def test_empty(self):
+        assert merge_web_summary_reports([]) == {}
+
+    def test_single_report_unchanged(self, tmp_path):
+        path = _write_multi_web_summary(
+            tmp_path / "web_summary.html",
+            [{"data": {"id": "S1", "gex_tab": {"alerts": [{"id": "a"}]}}}],
+        )
+        report = parse_web_summ(path)
+        assert merge_web_summary_reports([report]) == report
+
+    def test_library_alerts_once_sample_alerts_from_each_file(self, tmp_path):
+        """Library alerts are not repeated once per sample's web summary."""
+        reports = []
+        for sample_id in ("S1", "S2", "S3"):
+            path = _write_multi_web_summary(
+                tmp_path / f"{sample_id}.html",
+                [
+                    {
+                        "data": {
+                            "header_info": {"Sample ID": sample_id},
+                            "gex_tab": {"alerts": [{"id": f"{sample_id}_alert"}]},
+                        }
+                    }
+                ],
+                library_gex_alerts=[{"id": "lib_alert"}],
+            )
+            reports.append(parse_web_summ(path))
+        merged = merge_web_summary_reports(reports)
+        assert merged["gex_alerts"] == [{"id": "lib_alert"}]
+        assert merged["software"] == "cellranger-10.0.0"
+        assert [s["sample"] for s in merged["per_sample"]] == ["S1", "S2", "S3"]
+        assert [s["alerts"][0]["id"] for s in merged["per_sample"]] == [
+            "S1_alert",
+            "S2_alert",
+            "S3_alert",
+        ]
+
+    def test_sample_repeated_across_files_is_kept_once(self, tmp_path):
+        """If every file lists every sample, each sample is reported once."""
+        per_sample = [
+            {"data": {"id": "S1", "gex_tab": {"alerts": [{"id": "a"}]}}},
+            {"data": {"id": "S2", "gex_tab": {"alerts": [{"id": "b"}]}}},
+        ]
+        reports = [
+            parse_web_summ(_write_multi_web_summary(tmp_path / f"{i}.html", per_sample))
+            for i in range(2)
+        ]
+        merged = merge_web_summary_reports(reports)
+        assert merged["per_sample"] == reports[0]["per_sample"]
+
+    def test_repeated_sample_keeps_every_distinct_alert(self):
+        """A later copy of a sample adds what the first copy lacked, once."""
+        first = {
+            "software": "cellranger-10.0.0",
+            "per_sample": [
+                {"sample": "S", "alerts": [{"title": "a"}], "unreadable_tabs": []}
+            ],
+        }
+        second = {
+            "per_sample": [
+                {
+                    "sample": "S",
+                    "alerts": [{"title": "a"}, {"title": "b"}],
+                    "unreadable_tabs": ["crispr_tab"],
+                },
+                {"sample": "S", "alerts": [{"title": "c"}], "unreadable_tabs": []},
+            ],
+        }
+        merged = merge_web_summary_reports([first, second])
+        assert merged["per_sample"] == [
+            {
+                "sample": "S",
+                "alerts": [{"title": "a"}, {"title": "b"}, {"title": "c"}],
+                "unreadable_tabs": ["crispr_tab"],
+            }
+        ]
+
+    def test_samples_without_id(self):
+        """No id: identical entries collapse, different ones are both kept."""
+        one = {"sample": "", "alerts": [{"title": "a"}], "unreadable_tabs": []}
+        two = {"sample": "", "alerts": [{"title": "b"}], "unreadable_tabs": []}
+        merged = merge_web_summary_reports(
+            [{"per_sample": [one, two]}, {"per_sample": [one]}]
+        )
+        assert merged["per_sample"] == [one, two]
+
+    def test_per_sample_error_from_any_file_is_kept(self):
+        merged = merge_web_summary_reports(
+            [{"software": "x"}, {"per_sample_error": "TypeError('bad')"}]
+        )
+        assert merged["per_sample_error"] == "TypeError('bad')"
+
+    def test_merged_report_shares_nothing_with_inputs(self):
+        reports = [
+            {
+                "extra": ["CRISPR"],
+                "gex_alerts": [{"title": "lib"}],
+                "per_sample": [{"sample": "S", "alerts": [], "unreadable_tabs": []}],
+            },
+            {
+                "per_sample": [
+                    {"sample": "S", "alerts": [{"title": "a"}], "unreadable_tabs": []}
+                ]
+            },
+        ]
+        merged = merge_web_summary_reports(reports)
+        merged["extra"].append("ZZ")
+        merged["gex_alerts"][0]["title"] = "changed"
+        assert reports[0]["extra"] == ["CRISPR"]
+        assert reports[0]["gex_alerts"] == [{"title": "lib"}]
+        assert reports[0]["per_sample"][0]["alerts"] == []
+
+    def test_inputs_not_modified(self, tmp_path):
+        reports = [
+            parse_web_summ(
+                _write_multi_web_summary(
+                    tmp_path / f"{s}.html",
+                    [{"data": {"id": s, "gex_tab": {"alerts": []}}}],
+                )
+            )
+            for s in ("S1", "S2")
+        ]
+        merge_web_summary_reports(reports)
+        assert [s["sample"] for s in reports[0]["per_sample"]] == ["S1"]
 
 
 class TestParseScaleWorkflowInfo:

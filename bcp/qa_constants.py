@@ -248,6 +248,28 @@ WEB_SUMMARY_ALERT_TABS = {
     "hashtag_tab": "HTO",
 }
 
+# Sample tabs in a cellranger multi web_summary.html (keys of
+# data["per_sample"][i]["data"]) whose alerts QA reports, mapped to the
+# modality label in the process alerts table. These are the tabs Cell Ranger
+# writes at sample level (cr_websummary multi/websummary.rs, 9.0.1 to 10.1.0).
+# Cell annotation exists only at sample level: 9.0.1 and 10.0.0 write one
+# cell_annotation_tab, 10.1.0 writes cell_annotation_tabs, a list of tabs.
+# cmo_tab and hashtag_tab exist only at library level. A tab the run did not
+# produce is absent or None in the JSON and is skipped; a sample tab not
+# listed here is warned about.
+WEB_SUMMARY_SAMPLE_ALERT_TABS = {
+    "gex_tab": "GEX",
+    "crispr_tab": "CRI",
+    "vdj_t_tab": "VDJ-T",
+    "vdj_t_gd_tab": "VDJ-T-GD",
+    "vdj_b_tab": "VDJ-B",
+    "antibody_tab": "ADT",
+    "antigen_tab": "Antigen",
+    "custom_feature_tab": "Custom",
+    "cell_annotation_tab": "CellAnnotate",
+    "cell_annotation_tabs": "CellAnnotate",
+}
+
 raw_expected = {
     "sci_jumbo": [
         ".cram",
