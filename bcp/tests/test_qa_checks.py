@@ -809,8 +809,8 @@ class TestValidateProcessedGroup:
             "CR ERROR" in e and "9.0.1, 10.0.0, 10.1.0" in e for e in result["errors"]
         )
 
-    def test_no_gex_tab_warns_and_skips_gex_checks(self):
-        """A multi run with no GEX tab gets one warning, not chem/file errors."""
+    def test_no_gex_tab_is_an_error_and_skips_gex_checks(self):
+        """A multi run with no GEX tab gets one error line, not chem/file errors."""
         report = {
             "extra": ["CRISPR"],
             "software": "cellranger-10.1.0",
@@ -826,9 +826,8 @@ class TestValidateProcessedGroup:
             "proj/g/processed/cellranger/run/outs/vdj_reference/reference.json",
         ]
         result = validate_processed_group("G1", proc_files, report, {"G1": {"CRI": 7}})
-        warnings = [e for e in result["errors"] if e.startswith("CR WARNING")]
-        assert warnings == [
-            "CR WARNING: G1 has no Gene Expression tab in web_summary.html; "
+        assert [e for e in result["errors"] if "Gene Expression" in e] == [
+            "CR ERROR: G1 has no Gene Expression library in web_summary.html; "
             "include-introns, create-bam and expected-files checks skipped"
         ]
         # Checks that need the GEX tab are skipped ...
