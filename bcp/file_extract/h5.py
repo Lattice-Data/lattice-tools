@@ -11,7 +11,6 @@ from tqdm import tqdm
 
 from .constants import (
     CR_TO_LATTICE_FEATURE_TYPE,
-    DEFAULT_H5_TARGET_FILENAME,
     DEFAULT_H5_TARGET_FILENAMES,
     H5_BASE_COLUMNS,
     H5_GENOME_COLUMN,
@@ -126,33 +125,6 @@ def parse_metrics_cells_from_text(text: str) -> int:
                 return int(float(val.replace(",", "").strip()))
         break
     raise RuntimeError("could not locate a cell-count column in metrics_summary.csv")
-
-
-def _matches_target_filename(key: str, target_filename: str) -> bool:
-    return key.rsplit("/", 1)[-1] == target_filename
-
-
-def list_h5_targets(
-    s3_client: Any,
-    bucket: str,
-    prefix: str,
-    target_filename: str = DEFAULT_H5_TARGET_FILENAME,
-) -> list[ListedObject]:
-    """List the h5 matrices named ``target_filename`` under the prefix."""
-    return list_objects_with_size(
-        s3_client,
-        bucket,
-        prefix,
-        predicate=lambda k: _matches_target_filename(k, target_filename),
-    )
-
-
-def select_h5_targets(
-    objects: Sequence[ListedObject],
-    target_filename: str = DEFAULT_H5_TARGET_FILENAME,
-) -> list[ListedObject]:
-    """The h5 matrices named ``target_filename`` among already-listed objects."""
-    return [o for o in objects if _matches_target_filename(o.key, target_filename)]
 
 
 # How many offending GroupIDs an error names before summarising the rest.
@@ -380,8 +352,9 @@ def parse_resolved_run_fastqs(text: str) -> list[str]:
     """FASTQ basenames on the ``r1_files`` and ``r2_files`` lines, in order.
 
     Same format ``qa_starsolo.parse_resolved_run`` reads: ``key=value`` lines,
-    values comma-separated. A path is reduced to its basename, which is what
-    the FASTQ's alias is built from.
+    values comma-separated. Whitespace also separates, so a space-separated
+    list cannot collapse into one entry. A path is reduced to its basename,
+    which is what the FASTQ's alias is built from.
     """
     fields: dict[str, str] = {}
     for line in text.splitlines():
@@ -390,8 +363,8 @@ def parse_resolved_run_fastqs(text: str) -> list[str]:
             fields[name.strip()] = value.strip()
     names: list[str] = []
     for field_name in ("r1_files", "r2_files"):
-        for entry in fields.get(field_name, "").split(","):
-            base = entry.strip().rsplit("/", 1)[-1]
+        for entry in fields.get(field_name, "").replace(",", " ").split():
+            base = entry.rsplit("/", 1)[-1]
             if base:
                 names.append(base)
     return names
@@ -661,6 +634,15 @@ def derived_from_cells(
 
     for key in keys:
         run_prefix = starsolo_run_prefix(key)
+        if run_prefix is None and pipeline_for_key(key) == PIPELINE_STARSOLO:
+            # No Run_* folder, so no resolved_run.txt: never guess from raw/.
+            reason = "is not inside a processed/starsolo/Run_*/ folder"
+            summary.warnings.append(
+                f"derived_from is empty for STARsolo h5 {key!r}: it {reason}"
+            )
+            summary.failures.append((key, "", f"derived_from: {reason}"))
+            cells[key] = json.dumps([])
+            continue
         if run_prefix is not None:
             if run_prefix not in by_run:
                 by_run[run_prefix] = _starsolo_aliases(

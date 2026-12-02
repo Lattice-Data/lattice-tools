@@ -755,3 +755,55 @@ def test_narrow_prefix_does_not_report_every_input_missing() -> None:
     )
     assert summary.total == 1
     assert not any("that STAR read" in w for w in summary.warnings)
+
+
+# --- PR review bot findings ---------------------------------------------------
+
+
+def test_reseq_pipeline_starsolo_passes_strict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ORDER_B holds only Cell Ranger output, which --pipeline starsolo leaves
+    # out: that is not an empty order, so --strict must not fail.
+    keys, bodies = _reseq_pair()
+    argv = [*RESEQ, "--pipeline", "starsolo", "--strict"]
+    assert _run_h5(_client(keys, bodies), argv, tmp_path) == 0
+    out = capsys.readouterr().out
+    assert "has only Cell Ranger output, which --pipeline leaves out" in out
+    assert "matched no files" not in out
+
+
+def test_reseq_truly_empty_order_still_fails_strict(tmp_path: Path) -> None:
+    keys, bodies = _reseq_pair()
+    keys = [k for k in keys if "/ORDER_B/" not in k]
+    keys.append(f"{PROJ}ORDER_B/GRP_1/raw/B1_R1_001.fastq.gz")
+    argv = [*RESEQ, "--pipeline", "starsolo", "--strict"]
+    assert _run_h5(_client(keys, bodies), argv, tmp_path) == 1
+
+
+def test_starsolo_h5_outside_a_run_folder_is_not_guessed_from_raw() -> None:
+    key = f"{PROJ}ORDER_A/GRP_1/processed/starsolo/{SS_H5}"
+    raw = f"{PROJ}ORDER_A/GRP_1/raw/A_R1_001.fastq.gz"
+    summary = extract_h5(
+        _client([key, raw]),
+        BUCKET,
+        f"{PROJ}ORDER_A/",
+        "/dev/null",
+        lab="example-lab",
+        do_introspect=False,
+        do_md5=False,
+        show_progress=False,
+    )
+    assert summary.total == 1
+    assert [f[0] for f in summary.failures] == [key]
+    assert any("not inside a processed/starsolo/Run_*/" in w for w in summary.warnings)
+
+
+def test_resolved_run_space_separated_values_are_split() -> None:
+    text = "r1_files=a_R1.fastq.gz b_R1.fastq.gz\nr2_files=a_R2.fastq.gz, b_R2.fastq.gz"
+    assert parse_resolved_run_fastqs(text) == [
+        "a_R1.fastq.gz",
+        "b_R1.fastq.gz",
+        "a_R2.fastq.gz",
+        "b_R2.fastq.gz",
+    ]

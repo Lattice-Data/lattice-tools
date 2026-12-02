@@ -247,6 +247,8 @@ The pipeline that wrote an h5 is the folder right below `processed/`: `processed
 
 A STARsolo h5's `derived_from` is the FASTQs listed on the `r1_files` and `r2_files` lines of its run's `star/resolved_run.txt`, each written as `<lab>:<basename>`, sorted and without duplicates. Those are the files STAR actually read: the `trimmed/` FASTQs when the pipeline trimmed, the `raw/` FASTQs otherwise, and FASTQs it pooled from sibling orders.
 
+- **Values** are split on commas and on whitespace, and each path is reduced to its basename.
+- **An h5 not inside a `processed/starsolo/Run_*/` folder** has no `resolved_run.txt` to read, so it is treated as below.
 - **Missing or unreadable file, or no FASTQs listed:** `derived_from` is `[]`, never a guess from `raw/`, the run warns, and the h5 is listed under failures, so `--strict` exits 1.
 - **Inputs not found in any order searched:** they stay in `derived_from`, and one warning per run names them. That usually means STAR pooled reads from an order not passed with `--resequencing-orders`.
 
@@ -363,7 +365,7 @@ error: 1 GroupID(s) have both Cell Ranger and STARsolo output under processed/, 
   GroupID GRP_001 (ORDER_A: STARsolo; ORDER_B: Cell Ranger)
 ```
 
-With `--resequencing-contains-new false` (the default), GroupIDs new to the main order are left out unread, so they never need a choice. `--pipeline starsolo` then writes the main order's STARsolo h5, and `--pipeline cellranger` routes the re-sequencing order's Cell Ranger h5 into the main order's TSV, as for any shared GroupID.
+With `--resequencing-contains-new false` (the default), GroupIDs new to the main order are left out unread, so they never need a choice. A re-sequencing order left with no h5 only because `--pipeline` chose the other pipeline is warned about but is not an empty order, so `--strict` does not fail on it. `--pipeline starsolo` then writes the main order's STARsolo h5, and `--pipeline cellranger` routes the re-sequencing order's Cell Ranger h5 into the main order's TSV, as for any shared GroupID.
 
 A GroupID in both the main order and a re-sequencing order must have the chosen pipeline's output in exactly one `processed/` folder across those orders. Output from the other pipeline does not count, and with `--pipeline` only that pipeline is checked. If more than one order has it (whether or not it holds the target h5), the run stops with exit 1 before any per-file request, writes no output, and prints each such GroupID with its `processed/` folders:
 

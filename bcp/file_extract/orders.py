@@ -452,6 +452,7 @@ def route(
     *,
     main_group_ids: Iterable[str] = (),
     include_new: bool = True,
+    other_pipeline_orders: Mapping[str, str] | None = None,
 ) -> Routing:
     """Route every listed file into the main output set or its own order's.
 
@@ -462,6 +463,11 @@ def route(
     order that brought new GroupIDs, and only when ``include_new`` is true.
     With ``include_new`` false, files with new GroupIDs are re-sequencing for
     a separate order: they go into ``left_out`` and no output.
+
+    ``other_pipeline_orders`` (order ID -> the pipeline not extracted) names
+    orders whose h5s were all of the pipeline ``--pipeline`` did not choose.
+    Such an order is not empty: it is warned about, but not listed in
+    ``empty_orders``, so ``--strict`` does not fail on it.
     """
     if not listings or not listings[0][0].is_primary:
         raise ValueError("route() needs the main order first")
@@ -494,6 +500,14 @@ def route(
         report = OrderReport(order=order, matched=len(objects))
         routing.reports.append(report)
         if not objects:
+            other = (other_pipeline_orders or {}).get(order.cro_order)
+            if other:
+                routing.warnings.append(
+                    f"Re-sequencing order {order.cro_order} ({order.uri}) has "
+                    f"only {PIPELINE_LABELS[other]} output, which --pipeline "
+                    "leaves out; none of its h5s are written"
+                )
+                continue
             routing.empty_orders.append(order)
             routing.warnings.append(
                 f"Re-sequencing order {order.cro_order} ({order.uri}) matched no files"

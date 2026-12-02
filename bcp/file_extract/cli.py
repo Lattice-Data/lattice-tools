@@ -810,6 +810,22 @@ def _select_order_targets(
     return listings, choice.chosen, warnings
 
 
+def _other_pipeline_orders(
+    args: argparse.Namespace,
+    listings: Sequence[tuple[OrderPrefix, Sequence[Any]]],
+    folders: Sequence[OrderFolders],
+) -> dict[str, str]:
+    """Orders left with no h5 only because --pipeline chose the other pipeline."""
+    if not args.pipeline:
+        return {}
+    found: dict[str, str] = {}
+    for (order, selected), f in zip(listings, folders):
+        others = {p for ps in f.pipelines.values() for p in ps} - {args.pipeline}
+        if not selected and others:
+            found[order.cro_order] = sorted(others)[0]
+    return found
+
+
 def _print_left_out(routing: Routing) -> None:
     """With --resequencing-contains-new false, say how many files were left out."""
     if routing.left_out:
@@ -891,6 +907,7 @@ def _run_h5_orders(args: argparse.Namespace) -> int:
         listings,
         main_group_ids=folders[0].group_ids,
         include_new=args.resequencing_contains_new,
+        other_pipeline_orders=_other_pipeline_orders(args, listings, folders),
     )
     # Every order's FASTQs, for the check that STAR's inputs were found.
     known_fastq_names = fastq_basenames(
