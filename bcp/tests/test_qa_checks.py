@@ -2,6 +2,8 @@
 Tests for qa_checks validation functions.
 """
 
+import pytest
+
 from qa_checks import (
     MIN_METADATA_READ_COUNT,
     MIN_PCT_Q30_THRESHOLD,
@@ -1380,6 +1382,76 @@ class TestValidateProcessedGroup:
         }
         result = validate_processed_group("G1", proc_files, report, {})
         assert result["proc_missing"] == []
+
+    @staticmethod
+    def _antibody_group(software, sub, extra_per_sample=()):
+        """Complete nonflex Antibody delivery for one synthetic sample."""
+        from qa_constants import cellranger_expected
+
+        exp = cellranger_expected[software]["nonflex"]
+        flat = software != "cellranger-9.0.1"
+        outs = list(exp["outs"])
+        outs.append(
+            "feature_reference.csv" if flat else "multi/count/feature_reference.csv"
+        )
+        per_sample = list(exp["per_sample"])
+        if not flat:
+            per_sample.append("count/feature_reference.csv")
+        per_sample.extend(extra_per_sample)
+        outs.extend(f"per_sample_outs/SAMPLE_A/{p}" for p in per_sample)
+        report = {
+            "chem": "5p",
+            "extra": ["Antibody"],
+            "software": software,
+            "sub": sub,
+            "gex_alerts": [],
+        }
+        return _outs_paths(outs), report
+
+    @pytest.mark.parametrize(
+        "software", ["cellranger-9.0.1", "cellranger-10.0.0", "cellranger-10.1.0"]
+    )
+    def test_antibody_tarball_not_required(self, software):
+        """No CR version requires count/antibody_analysis.tar.gz."""
+        proc_files, report = self._antibody_group(software, "multi")
+        result = validate_processed_group("G1", proc_files, report, {})
+        assert result["proc_missing"] == []
+        assert result["process_extra"] == []
+
+    @pytest.mark.parametrize(
+        "software", ["cellranger-9.0.1", "cellranger-10.0.0", "cellranger-10.1.0"]
+    )
+    def test_antibody_tarball_accepted_when_present(self, software):
+        proc_files, report = self._antibody_group(
+            software, "multi", ["count/antibody_analysis.tar.gz"]
+        )
+        result = validate_processed_group("G1", proc_files, report, {})
+        assert result["proc_missing"] == []
+        assert result["process_extra"] == []
+
+    @pytest.mark.parametrize(
+        "software", ["cellranger-9.0.1", "cellranger-10.0.0", "cellranger-10.1.0"]
+    )
+    @pytest.mark.parametrize(
+        "path", ["aggregate_barcodes.csv", "count/aggregate_barcodes.csv"]
+    )
+    def test_aggregate_barcodes_optional_at_both_paths(self, software, path):
+        """aggregate_barcodes.csv is accepted, never required, at either path."""
+        proc_files, report = self._antibody_group(software, "multi", [path])
+        result = validate_processed_group("G1", proc_files, report, {})
+        assert result["proc_missing"] == []
+        assert result["process_extra"] == []
+
+    def test_aggregate_barcodes_elsewhere_is_still_extra(self):
+        """Only the two per-sample paths are optional."""
+        proc_files, report = self._antibody_group("cellranger-10.1.0", "multi")
+        proc_files.append(
+            _OUTS_BASE + "per_sample_outs/SAMPLE_A/x/aggregate_barcodes.csv"
+        )
+        result = validate_processed_group("G1", proc_files, report, {})
+        assert result["process_extra"] == [
+            "per_sample_outs/SAMPLE_A/x/aggregate_barcodes.csv"
+        ]
 
     def test_cr9_nonflex_crispr_adds_multi_count_feature_reference(self):
         """CR 9.0.1 nonflex CRISPR still expects multi/count/feature_reference.csv."""

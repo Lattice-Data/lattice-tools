@@ -823,27 +823,59 @@ def total_reads_by_flowcell(
 # logs and flowcell files, ...) is reported as a log file.
 RAW_SEQUENCE_SUFFIXES = (".fastq.gz", ".cram")
 
+# Optional per-sample Cell Ranger outputs of Antibody Capture runs, as paths
+# under outs/: accepted when present, never required. aggregate_barcodes.csv
+# sits directly under the sample (flat layout, 10.x) or under its count/
+# folder.
+PER_SAMPLE_OPTIONAL_OUTS_RE = re.compile(
+    r"^per_sample_outs/[^/]+/"
+    r"((count/)?aggregate_barcodes\.csv|count/antibody_analysis\.tar\.gz)$"
+)
+
+# Unmatched-reads deliverables: _unmatched / -unmatched, then .cram (and its
+# .cram-metadata.json sidecar), .csv or .json.
+UNMATCHED_RAW_FILE_RE = re.compile(r"[_-]unmatched\.(cram|csv|json)")
+
+
+def is_unmatched_raw_file(path: str) -> bool:
+    """Return True if ``path`` is an unmatched-reads deliverable.
+
+    Same filename rule as unmatched CRAMs (``_unmatched`` or ``-unmatched``
+    before the extension), applied to the CRAM, its ``-metadata.json``
+    sidecar and the ``.csv`` / ``.json`` files that go with it.
+    """
+    fname = str(path).rsplit("/", 1)[-1]
+    return UNMATCHED_RAW_FILE_RE.search(fname) is not None
+
 
 def split_missing_raw_files(
     raw_lost: list[dict[str, Any]],
-) -> tuple[list[str], list[str]]:
-    """Split the missing paths in ``raw_lost`` into (sequence files, log files).
+) -> tuple[list[str], list[str], list[str]]:
+    """Split the missing paths in ``raw_lost`` into
+    (sample sequence files, unmatched read files, log files).
 
-    A sequence file ends in ``.fastq.gz`` or ``.cram``; a ``-metadata.json``
-    sidecar of one is a log file. Each row of ``raw_lost`` is
-    ``{"path": <beginning>, <ending>: <full missing path>, ...}`` from
-    ``check_expected_raw_files``.
+    Unmatched read files (``_unmatched.cram``, its ``-metadata.json``
+    sidecar, ``_unmatched.csv`` and ``_unmatched.json``) get their own
+    bucket, so a missing one does not read as missing sample sequence.
+    Otherwise a sequence file ends in ``.fastq.gz`` or ``.cram``; a
+    ``-metadata.json`` sidecar of one is a log file. Each row of
+    ``raw_lost`` is ``{"path": <beginning>, <ending>: <full missing path>,
+    ...}`` from ``check_expected_raw_files``.
     """
     sequence: list[str] = []
+    unmatched: list[str] = []
     logs: list[str] = []
     for row in raw_lost:
         for key, path in row.items():
             if key == "path":
                 continue
-            (sequence if str(path).endswith(RAW_SEQUENCE_SUFFIXES) else logs).append(
-                path
-            )
-    return sequence, logs
+            if is_unmatched_raw_file(path):
+                unmatched.append(path)
+            elif str(path).endswith(RAW_SEQUENCE_SUFFIXES):
+                sequence.append(path)
+            else:
+                logs.append(path)
+    return sequence, unmatched, logs
 
 
 def check_expected_raw_files(
@@ -1356,8 +1388,8 @@ def validate_processed_group(
             expected.append("feature_reference.csv")
         if "CRISPR" in extra and not flat_layout:
             per_samp_expected.append("count/crispr_analysis.tar.gz")
-        if "Antibody" in extra:
-            per_samp_expected.append("count/antibody_analysis.tar.gz")
+        # count/antibody_analysis.tar.gz is not required: Cell Ranger does not
+        # always write it. See PER_SAMPLE_OPTIONAL_OUTS_RE.
 
     if sub == "multi" and report.get("multiplex") and not flat_layout:
         expected.append("multi/multiplexing_analysis.tar.gz")
@@ -1474,6 +1506,10 @@ def validate_processed_group(
             expected.extend(expected_samp)
 
     expected_set_for_extra = set(expected)
+    # Optional per-sample outputs: never required, never reported as extra.
+    expected_set_for_extra.update(
+        f for f in actual if PER_SAMPLE_OPTIONAL_OUTS_RE.match(f)
+    )
     # Suppress CSI from being flagged as an extra when BAI was expected.
     if bai_filename in expected and csi_present:
         expected_set_for_extra.add(csi_filename)
@@ -1612,7 +1648,7 @@ def validate_scale_cb_tag(read_metadata: dict[str, Any]) -> list[str]:
     for filename, metadata in read_metadata.items():
         if not filename.endswith(".cram"):
             continue
-        if "-unmatched.cram" in filename or "_unmatched.cram" in filename:
+        if is_unmatched_raw_file(filename):
             continue
         cb_tag = metadata.get("cb_tag")
         if cb_tag is not True:
