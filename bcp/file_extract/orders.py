@@ -26,14 +26,30 @@ Pure by design: nothing in this module talks to S3.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, Sequence
+from typing import Callable, Iterable, Mapping, Sequence
 
+from .constants import (
+    PIPELINE_CELLRANGER,
+    PIPELINE_LABELS,
+    PIPELINE_STARSOLO,
+    PIPELINES,
+)
 from .models import ListedObject
 from .s3_utils import parse_s3_uri, s3_uri_for
 
 # Folder names that can sit right below an order but are never a GroupID. Seeing
 # one means the prefix given was not the order folder itself.
 STRUCTURAL_FOLDERS = frozenset({"raw", "processed", "per_sample_outs"})
+
+# Folders the STARsolo pipeline writes right below an order, beside the GroupID
+# folders: ``STARSolo/Run_{date}/`` (run_summary.csv, QC flags, MultiQC) and
+# ``pipeline_info/``. Compared lowercased. They are never GroupIDs.
+ORDER_LEVEL_FOLDERS = frozenset({"starsolo", "pipeline_info"})
+
+
+def is_order_level_folder(name: str) -> bool:
+    return name.lower() in ORDER_LEVEL_FOLDERS
+
 
 # How many offending paths an error names before summarising the rest.
 MAX_REPORTED_PATHS = 5
@@ -308,11 +324,24 @@ class Routing:
 
 @dataclass(frozen=True)
 class OrderFolders:
-    """The GroupID folders one order has, and which of them have processed/."""
+    """The GroupID folders one order has, and which of them have processed/.
+
+    ``pipelines`` maps each GroupID with ``processed/`` to the pipelines whose
+    output is there: ``processed/starsolo/`` is STARsolo, anything else under
+    ``processed/`` is Cell Ranger.
+    """
 
     order: OrderPrefix
     group_ids: frozenset[str]
     processed: frozenset[str]
+    pipelines: Mapping[str, frozenset[str]] = field(default_factory=dict)
+
+
+def _pipeline_below_processed(parts: Sequence[str]) -> str:
+    """``parts`` is ``[GroupID, "processed", ...]``; the folder after it decides."""
+    if len(parts) >= 4 and parts[2].lower() == PIPELINE_STARSOLO:
+        return PIPELINE_STARSOLO
+    return PIPELINE_CELLRANGER
 
 
 def scan_order_folders(
@@ -321,56 +350,88 @@ def scan_order_folders(
     """GroupIDs from every key in an order, whatever the folder holds.
 
     A GroupID with only ``raw/`` still counts, so a GroupID the main order
-    holds only as raw data is still the main order's.
+    holds only as raw data is still the main order's. The STARsolo pipeline's
+    order-level folders (``STARSolo/``, ``pipeline_info/``) are not GroupIDs.
     """
     group_ids: set[str] = set()
-    processed: set[str] = set()
+    pipelines: dict[str, set[str]] = {}
     for obj in objects:
         parts = obj.key[len(order.prefix) :].split("/")
-        if len(parts) < 2 or not parts[0] or parts[0] in STRUCTURAL_FOLDERS:
+        if (
+            len(parts) < 2
+            or not parts[0]
+            or parts[0] in STRUCTURAL_FOLDERS
+            or is_order_level_folder(parts[0])
+        ):
             continue
         group_ids.add(parts[0])
         if len(parts) >= 3 and parts[1] == "processed":
-            processed.add(parts[0])
-    return OrderFolders(order, frozenset(group_ids), frozenset(processed))
+            pipelines.setdefault(parts[0], set()).add(_pipeline_below_processed(parts))
+    return OrderFolders(
+        order,
+        frozenset(group_ids),
+        frozenset(pipelines),
+        {gid: frozenset(found) for gid, found in pipelines.items()},
+    )
 
 
-def check_single_processed(folders: Sequence[OrderFolders]) -> None:
-    """Refuse a shared GroupID with more than one processed/ folder.
+def pipelines_by_group(folders: Sequence[OrderFolders]) -> dict[str, set[str]]:
+    """GroupID -> every pipeline with output for it, in any of the orders."""
+    present: dict[str, set[str]] = {}
+    for f in folders:
+        for gid, found in f.pipelines.items():
+            present.setdefault(gid, set()).update(found)
+    return present
+
+
+def check_single_processed(
+    folders: Sequence[OrderFolders],
+    chosen: Mapping[str, str] | None = None,
+) -> None:
+    """Refuse a shared GroupID with one pipeline's output in two orders.
 
     ``folders`` holds the main order first. For each GroupID folder the main
     order shares with at least one re-sequencing order, at most one of those
-    orders may have ``{GroupID}/processed/``; with two, which one is the
-    deliverable cannot be chosen here, so the run stops before any file is
-    read. Raises one OrderError naming every such GroupID and its folders.
+    orders may hold a given pipeline's output under ``{GroupID}/processed/``;
+    with two, which one is the deliverable cannot be chosen here, so the run
+    stops before any file is read. STARsolo output in one order and Cell Ranger
+    output in another is allowed: ``--pipeline`` picks between them.
+
+    ``chosen`` (GroupID -> pipeline) limits the check to the pipeline that
+    will be extracted; a GroupID it does not name is checked for every
+    pipeline. Raises one OrderError naming every such GroupID and its folders.
     """
     if not folders or not folders[0].order.is_primary:
         raise ValueError("check_single_processed() needs the main order first")
     main = folders[0]
-    duplicated: dict[str, list[OrderPrefix]] = {}
+    duplicated: dict[tuple[str, str], list[OrderPrefix]] = {}
     for gid in sorted(main.group_ids):
         spanning = [f for f in folders if gid in f.group_ids]
         if len(spanning) < 2:
             continue
-        with_processed = [f.order for f in spanning if gid in f.processed]
-        if len(with_processed) > 1:
-            duplicated[gid] = with_processed
+        wanted = [chosen[gid]] if chosen and gid in chosen else list(PIPELINES)
+        for pipeline in wanted:
+            with_output = [
+                f.order for f in spanning if pipeline in f.pipelines.get(gid, ())
+            ]
+            if len(with_output) > 1:
+                duplicated[(gid, pipeline)] = with_output
     if not duplicated:
         return
 
     lines = [
-        f"{len(duplicated)} GroupID(s) in both the main order and a "
-        "re-sequencing order have more than one processed/ folder; each such "
-        "GroupID must have exactly one:"
+        f"{len({gid for gid, _pipeline in duplicated})} GroupID(s) in both the "
+        "main order and a re-sequencing order have one pipeline's output in more than one "
+        "processed/ folder; each such GroupID must have it in exactly one:"
     ]
-    for gid, orders in duplicated.items():
-        lines.append(f"  GroupID {gid}:")
+    for (gid, pipeline), orders in duplicated.items():
+        lines.append(f"  GroupID {gid}: {PIPELINE_LABELS[pipeline]} output in")
         lines.extend(
             f"    {s3_uri_for(o.bucket, f'{o.prefix}{gid}/processed/')}"
             f" ({o.role} order {o.cro_order})"
             for o in orders
         )
-    lines.append("Keep one processed/ folder per GroupID, then re-run.")
+    lines.append("Keep one processed/ folder per GroupID and pipeline, then re-run.")
     raise OrderError("\n".join(lines))
 
 
