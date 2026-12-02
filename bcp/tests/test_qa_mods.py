@@ -1381,6 +1381,81 @@ class TestParseWebSumm:
         with pytest.raises(ValueError, match="No embedded Cell Ranger JSON"):
             parse_web_summ(str(path))
 
+    # --- multi run with no Gene Expression library (synthetic) ---
+
+    @staticmethod
+    def _write_no_gex_multi_summary(tmp_path, style):
+        """
+        Shapes follow the real multi fixtures, minus the Gene Expression tab.
+        "absent": 10.x leaves gex_tab out; the version is top-level
+        pipeline_version and there is no header_info or sample.
+        "null": 9.0.1 writes every unused tab as null; the version is in
+        header_info and the subcommand in sample.
+        """
+        import json
+
+        crispr_tab = {"content": {}, "alerts": [{"id": "cri1"}]}
+        design = {"csv": "[feature]\nmin-crispr-umi,3\n[samples]\nsample_id,ocm\n"}
+        if style == "absent":
+            data = {
+                "pipeline_version": "10.1.0",
+                "library": {
+                    "data": {"id": "run", "description": "", "crispr_tab": crispr_tab}
+                },
+                "experimental_design": design,
+            }
+        else:
+            data = {
+                "sample": {"subcommand": "multi"},
+                "library": {
+                    "data": {
+                        "header_info": {"Pipeline Version": "cellranger-9.0.1"},
+                        "gex_tab": None,
+                        "antibody_tab": None,
+                        "vdj_t_tab": {"content": {}, "alerts": [{"id": "vdj1"}]},
+                        "crispr_tab": crispr_tab,
+                    }
+                },
+                "experimental_design": design,
+            }
+        path = tmp_path / "web_summary.html"
+        path.write_text(
+            f"<html><script>const data = {json.dumps(data)}</script></html>"
+        )
+        return str(path)
+
+    @pytest.mark.parametrize("style", ["absent", "null"])
+    def test_multi_without_gex_tab_is_flagged_not_fatal(self, tmp_path, style):
+        """No GEX tab: no exception, flag set, GEX-only fields left out."""
+        report = parse_web_summ(self._write_no_gex_multi_summary(tmp_path, style))
+        assert report["no_gex_tab"] is True
+        for key in ("chem", "ref", "incl_int", "gex_alerts", "Transcriptome"):
+            assert key not in report
+
+    @pytest.mark.parametrize(
+        "style,software,sub",
+        [("absent", "cellranger-10.1.0", None), ("null", "cellranger-9.0.1", "multi")],
+    )
+    def test_multi_without_gex_tab_keeps_the_rest(self, tmp_path, style, software, sub):
+        """Version, subcommand, design settings and other tabs' alerts survive."""
+        report = parse_web_summ(self._write_no_gex_multi_summary(tmp_path, style))
+        assert report["software"] == software
+        assert report.get("sub") == sub
+        assert report["min-crispr-umi"] == "3"
+        assert report["multiplex"] is True
+        assert report["extra"] == ["CRISPR"]
+        assert report["crispr_alerts"] == [{"id": "cri1"}]
+
+    def test_multi_without_gex_tab_reports_vdj_alerts(self, tmp_path):
+        """A VDJ tab's alerts are still collected when there is no GEX tab."""
+        report = parse_web_summ(self._write_no_gex_multi_summary(tmp_path, "null"))
+        assert report["vdj_t_alerts"] == [{"id": "vdj1"}]
+        assert "unreadable_alert_tabs" not in report
+
+    def test_multi_with_gex_tab_is_not_flagged(self):
+        path = os.path.join(QA_FIXTURES_DIR, "web_summary-2.html")
+        assert "no_gex_tab" not in parse_web_summ(path)
+
     # --- unsupported format ---
 
     def test_multiome_arc_format_raises_error(self):
