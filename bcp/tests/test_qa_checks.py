@@ -1442,6 +1442,26 @@ class TestValidateProcessedGroup:
         assert result["proc_missing"] == []
         assert result["process_extra"] == []
 
+    def test_aggregate_barcodes_without_antibody_is_extra(self):
+        """The exemption only applies to Antibody Capture runs."""
+        proc_files, report = self._antibody_group(
+            "cellranger-10.1.0", "multi", ["aggregate_barcodes.csv"]
+        )
+        report["extra"] = []
+        result = validate_processed_group("G1", proc_files, report, {})
+        assert result["process_extra"] == [
+            "feature_reference.csv",
+            "per_sample_outs/SAMPLE_A/aggregate_barcodes.csv",
+        ]
+
+    def test_antibody_tarball_not_listed_when_sample_incomplete(self):
+        """A sample missing another file does not list the tarball as missing."""
+        proc_files, report = self._antibody_group("cellranger-9.0.1", "multi")
+        proc_files = [f for f in proc_files if not f.endswith("/web_summary.html")]
+        result = validate_processed_group("G1", proc_files, report, {})
+        rows = [r for r in result["proc_missing"] if r["group"] == "G1/SAMPLE_A"]
+        assert rows == [{"group": "G1/SAMPLE_A", "web_summary.html": "Y"}]
+
     def test_aggregate_barcodes_elsewhere_is_still_extra(self):
         """Only the two per-sample paths are optional."""
         proc_files, report = self._antibody_group("cellranger-10.1.0", "multi")

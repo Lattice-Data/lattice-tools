@@ -1278,14 +1278,25 @@ class TestSplitMissingRawFiles:
             {
                 "path": "p/G1/raw/x",
                 "_unmatched.cram": "p/G1/raw/x_unmatched.cram",
+                "-unmatched.cram-metadata.json": "p/G1/raw/x-unmatched.cram-metadata.json",
                 "-unmatched.json": "p/G1/raw/x-unmatched.json",
             }
         ]
         assert split_missing_raw_files(raw_lost) == (
             [],
-            ["p/G1/raw/x_unmatched.cram", "p/G1/raw/x-unmatched.json"],
+            [
+                "p/G1/raw/x_unmatched.cram",
+                "p/G1/raw/x-unmatched.cram-metadata.json",
+                "p/G1/raw/x-unmatched.json",
+            ],
             [],
         )
+
+    def test_unmatched_token_mid_name_is_not_unmatched(self):
+        """Only a name ending in the unmatched suffix counts."""
+        path = "p/G1/raw/Pool_unmatched.csv_S1_L001_R1_001.fastq.gz"
+        raw_lost = [{"path": "p/G1/raw/x", "_R1_001.fastq.gz": path}]
+        assert split_missing_raw_files(raw_lost) == ([path], [], [])
 
     def test_nothing_missing(self):
         assert split_missing_raw_files([]) == ([], [], [])

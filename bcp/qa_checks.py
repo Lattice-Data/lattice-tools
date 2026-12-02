@@ -834,7 +834,9 @@ PER_SAMPLE_OPTIONAL_OUTS_RE = re.compile(
 
 # Unmatched-reads deliverables: _unmatched / -unmatched, then .cram (and its
 # .cram-metadata.json sidecar), .csv or .json.
-UNMATCHED_RAW_FILE_RE = re.compile(r"[_-]unmatched\.(cram|csv|json)")
+UNMATCHED_RAW_FILE_RE = re.compile(
+    r"[_-]unmatched\.(cram|cram-metadata\.json|csv|json)$"
+)
 
 
 def is_unmatched_raw_file(path: str) -> bool:
@@ -1506,10 +1508,11 @@ def validate_processed_group(
             expected.extend(expected_samp)
 
     expected_set_for_extra = set(expected)
-    # Optional per-sample outputs: never required, never reported as extra.
-    expected_set_for_extra.update(
-        f for f in actual if PER_SAMPLE_OPTIONAL_OUTS_RE.match(f)
-    )
+    # Optional per-sample Antibody outputs: never required, never extra.
+    if "Antibody" in extra:
+        expected_set_for_extra.update(
+            f for f in actual if PER_SAMPLE_OPTIONAL_OUTS_RE.match(f)
+        )
     # Suppress CSI from being flagged as an extra when BAI was expected.
     if bai_filename in expected and csi_present:
         expected_set_for_extra.add(csi_filename)
