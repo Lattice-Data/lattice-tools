@@ -586,6 +586,7 @@ def test_h5_both_processed_reseq_wins_with_an_error(
         "ERROR: GroupID GRP_001: both the main order ORDER_A and re-sequencing "
         "order ORDER_B have GRP_001/processed/; keeping ORDER_B's"
     ) in out
+    assert "Skipped 1 main-order h5 file(s)" in out
     # Only ORDER_B's h5 is written, in the main TSV, listing both runs' reads.
     rows = _h5_rows(tmp_path / "ORDER_A_h5_info.tsv")
     assert list(rows) == [f"s3://{BUCKET}/{_h5('ORDER_B', 'GRP_001')}"]
@@ -642,6 +643,7 @@ def test_h5_main_h5_without_raw_is_skipped_with_an_error(
     assert _run_h5(keys, _reseq("ORDER_B"), tmp_path) == 0
     out = capsys.readouterr().out
     assert "ERROR: GroupID GRP_002: the main order ORDER_A has 1 h5 file(s)" in out
+    assert "Skipped 1 main-order h5 file(s); see the ERROR lines above" in out
     assert "no GRP_002/raw/ folder" in out
     assert list(_h5_rows(tmp_path / "ORDER_A_h5_info.tsv")) == [
         f"s3://{BUCKET}/{_h5('ORDER_A', 'GRP_001')}"

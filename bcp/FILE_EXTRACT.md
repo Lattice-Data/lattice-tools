@@ -294,7 +294,7 @@ ERROR: GroupID GRP_001: both the main order ORDER_A and re-sequencing order ORDE
 
 A `processed/` folder counts whether or not it holds `--target-filename`. If two or more re-sequencing orders have `processed/` for the same main GroupID, there is no rule to choose one, so the run stops with exit 1 before any per-file request, writes no output, and names each `processed/` folder.
 
-These errors are printed before any per-file request. The run goes on, and they do not change the exit code, even under `--strict`. GroupIDs new to the main order are not checked. To find folders, `h5` lists every key in each order, not only the h5s.
+These errors are printed before any per-file request, and the run summary adds `Skipped N main-order h5 file(s); see the ERROR lines above`. The run goes on, and they do not change the exit code, even under `--strict`. GroupIDs new to the main order are not checked. To find folders, `h5` lists every key in each order, not only the h5s.
 
 **`derived_from` spans every order.** A re-processed matrix for a shared GroupID is built from both runs' reads. So for each h5 in the main order's TSV, `derived_from` lists the selected FASTQs from `{GroupID}/raw/` in every order that has that GroupID folder, as one sorted list without duplicates, the same sort a single-order run uses. That holds whichever order the h5 sits in. With `ORDER_A/GRP_001/raw/RUN1_*` and `ORDER_B/GRP_001/{raw/RUN2_*, processed/…}`, the `GRP_001` row lists both the `RUN1` and `RUN2` FASTQs. h5s in a re-sequencing order's own TSV (new GroupIDs) still use only their own `raw/`. If none of the `raw/` folders has a selected FASTQ, the row gets `[]` and one warning naming them.
 

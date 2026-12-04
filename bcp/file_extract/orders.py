@@ -501,15 +501,15 @@ def route(
 
     ``listings`` holds the main order first, then each re-sequencing order.
     The main order's GroupIDs come from the files it matched, plus any in
-    ``main_group_ids`` (h5 passes every GroupID folder, so one holding only
-    ``raw/`` still counts). An output set is only made for a re-sequencing
+    ``main_group_ids`` (h5 passes the main order's GroupID folders with
+    ``raw/``, so one holding only ``raw/`` still counts). An output set is only made for a re-sequencing
     order that brought new GroupIDs, and only when ``include_new`` is true.
     With ``include_new`` false, files with new GroupIDs are re-sequencing for
     a separate order: they go into ``left_out`` and no output.
 
     ``reads_only_shared`` maps a re-sequencing order's ``cro_order`` to how
-    many GroupIDs it shares with the main order with FASTQs in ``raw/`` (h5
-    passes it). Such an order that matched no file is a reads-only top-up,
+    many GroupIDs it has FASTQs in ``raw/`` for that will have a row in the
+    main order's TSV (h5 passes it). Such an order that matched no file is a reads-only top-up,
     used through ``derived_from``: it is not empty, so it gets no warning and
     does not fail ``--strict``.
     """

@@ -776,6 +776,11 @@ def _run_h5_orders(args: argparse.Namespace) -> int:
     total = sum(len(s.files) for s in sets)
     print(f"\nFound {total} matching files across {len(orders)} orders")
     _print_left_out(routing)
+    if resolution.skipped:
+        print(
+            f"Skipped {resolution.skipped} main-order h5 file(s); see the ERROR "
+            "lines above"
+        )
     if not sets:
         print("Nothing to do.")
         return 1 if args.strict and routing.empty_orders else 0
