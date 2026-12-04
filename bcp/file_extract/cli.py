@@ -24,6 +24,7 @@ from .fastq import (
     default_fastq_output_name,
     extract_fastq,
     extract_fastq_sets,
+    is_target_file,
     r1_r2_mismatch_warning,
     scan_fastq_listing,
 )
@@ -424,6 +425,11 @@ def _print_routing(routing: Routing) -> None:
             print(f"    {report.matched} file(s); {len(report.group_ids)} GroupID(s)")
             continue
         print(f"    {report.matched} file(s)")
+        if report.reads_only_shared:
+            print(
+                f"    Reads only: adds FASTQs to derived_from for "
+                f"{report.reads_only_shared} GroupID(s) shared with {main.cro_order}"
+            )
         if report.added_to_main:
             print(
                 f"    Added to {main.cro_order}: {_group_counts(report.added_to_main)}"
@@ -726,7 +732,10 @@ def _run_h5_orders(args: argparse.Namespace) -> int:
         (order, select_h5_targets(objects, args.target_filename))
         for order, objects in everything
     ]
-    folders = [scan_order_folders(order, objects) for order, objects in everything]
+    folders = [
+        scan_order_folders(order, objects, is_fastq=is_target_file)
+        for order, objects in everything
+    ]
     # Refuse anything but the 10x layout before a single file is read.
     check_layout(listings, PROCESSED_LAYOUT)
     # A GroupID in the main and a re-sequencing order must have one processed/.
@@ -735,6 +744,12 @@ def _run_h5_orders(args: argparse.Namespace) -> int:
         listings,
         main_group_ids=folders[0].group_ids,
         include_new=args.resequencing_contains_new,
+        # A reads-only top-up (raw/ only, for shared GroupIDs) is used through
+        # derived_from, so it is not an empty order.
+        reads_only_shared={
+            f.order.cro_order: len(f.with_fastqs & folders[0].group_ids)
+            for f in folders[1:]
+        },
     )
     _print_routing(routing)
     _print_warnings(routing.warnings)

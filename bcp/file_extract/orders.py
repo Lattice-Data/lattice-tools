@@ -26,7 +26,7 @@ Pure by design: nothing in this module talks to S3.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, Sequence
+from typing import Callable, Iterable, Mapping, Sequence
 
 from .models import ListedObject
 from .s3_utils import parse_s3_uri, s3_uri_for
@@ -294,6 +294,9 @@ class OrderReport:
     new_groups: dict[str, int] = field(default_factory=dict)
     # Main order only.
     group_ids: list[str] = field(default_factory=list)
+    # Re-sequencing orders with no matched file only (h5): how many GroupIDs
+    # shared with the main order it adds FASTQs to, through derived_from.
+    reads_only_shared: int = 0
 
 
 @dataclass
@@ -312,15 +315,23 @@ class Routing:
 
 @dataclass(frozen=True)
 class OrderFolders:
-    """The GroupID folders one order has, and which of them have processed/."""
+    """The GroupID folders one order has, and which of them have processed/.
+
+    ``with_fastqs`` holds the GroupIDs whose ``raw/`` has a selected FASTQ,
+    when :func:`scan_order_folders` was given a FASTQ test.
+    """
 
     order: OrderPrefix
     group_ids: frozenset[str]
     processed: frozenset[str]
+    with_fastqs: frozenset[str] = frozenset()
 
 
 def scan_order_folders(
-    order: OrderPrefix, objects: Sequence[ListedObject]
+    order: OrderPrefix,
+    objects: Sequence[ListedObject],
+    *,
+    is_fastq: Callable[[str], bool] | None = None,
 ) -> OrderFolders:
     """GroupIDs from every key in an order: folders holding raw/ or processed/.
 
@@ -330,6 +341,7 @@ def scan_order_folders(
     """
     group_ids: set[str] = set()
     processed: set[str] = set()
+    with_fastqs: set[str] = set()
     for obj in objects:
         parts = obj.key[len(order.prefix) :].split("/")
         if len(parts) < 3 or not parts[0] or parts[0] in STRUCTURAL_FOLDERS:
@@ -339,7 +351,11 @@ def scan_order_folders(
         group_ids.add(parts[0])
         if parts[1] == "processed":
             processed.add(parts[0])
-    return OrderFolders(order, frozenset(group_ids), frozenset(processed))
+        elif is_fastq is not None and is_fastq(obj.key):
+            with_fastqs.add(parts[0])
+    return OrderFolders(
+        order, frozenset(group_ids), frozenset(processed), frozenset(with_fastqs)
+    )
 
 
 def check_single_processed(folders: Sequence[OrderFolders]) -> None:
@@ -390,6 +406,7 @@ def route(
     *,
     main_group_ids: Iterable[str] = (),
     include_new: bool = True,
+    reads_only_shared: Mapping[str, int] | None = None,
 ) -> Routing:
     """Route every listed file into the main output set or its own order's.
 
@@ -400,6 +417,12 @@ def route(
     order that brought new GroupIDs, and only when ``include_new`` is true.
     With ``include_new`` false, files with new GroupIDs are re-sequencing for
     a separate order: they go into ``left_out`` and no output.
+
+    ``reads_only_shared`` maps a re-sequencing order's ``cro_order`` to how
+    many GroupIDs it shares with the main order with FASTQs in ``raw/`` (h5
+    passes it). Such an order that matched no file is a reads-only top-up,
+    used through ``derived_from``: it is not empty, so it gets no warning and
+    does not fail ``--strict``.
     """
     if not listings or not listings[0][0].is_primary:
         raise ValueError("route() needs the main order first")
@@ -432,6 +455,10 @@ def route(
         report = OrderReport(order=order, matched=len(objects))
         routing.reports.append(report)
         if not objects:
+            shared = (reads_only_shared or {}).get(order.cro_order, 0)
+            if shared:
+                report.reads_only_shared = shared
+                continue
             routing.empty_orders.append(order)
             routing.warnings.append(
                 f"Re-sequencing order {order.cro_order} ({order.uri}) matched no files"

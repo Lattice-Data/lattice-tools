@@ -483,3 +483,34 @@ def test_route_include_new_false_warnings_say_left_out() -> None:
     )
     assert any("are left out" in w for w in routing.warnings)
     assert any("treated as a new GroupID and left out" in w for w in routing.warnings)
+
+
+def test_route_reads_only_shared_order_is_not_empty() -> None:
+    a = _order("ORDER_A", primary=True)
+    b = _order("ORDER_B")
+    c = _order("ORDER_C")
+    routing = route(
+        [(a, _objects(a.prefix, "GRP_001/processed/m.h5")), (b, []), (c, [])],
+        reads_only_shared={"ORDER_B": 1, "ORDER_C": 0},
+    )
+    assert routing.reports[1].reads_only_shared == 1
+    assert routing.empty_orders == [c]
+    assert [w for w in routing.warnings if "matched no files" in w] == [
+        f"Re-sequencing order ORDER_C ({c.uri}) matched no files"
+    ]
+
+
+def test_scan_order_folders_records_groups_with_fastqs() -> None:
+    a = OrderPrefix(BUCKET, "proj/ORDER_A/", "ORDER_A", is_primary=True)
+    folders = scan_order_folders(
+        a,
+        _objects(
+            a.prefix,
+            "GRP_001/raw/x_R1_001.fastq.gz",
+            "GRP_002/raw/x_sample.fastq.gz",
+            "GRP_003/processed/m.h5",
+        ),
+        is_fastq=lambda key: key.endswith("_R1_001.fastq.gz"),
+    )
+    assert folders.with_fastqs == {"GRP_001"}
+    assert folders.group_ids == {"GRP_001", "GRP_002", "GRP_003"}

@@ -872,3 +872,54 @@ def test_h5_older_than_fastq_warnings_skip_objects_without_dates() -> None:
     assert h5_older_than_fastq_warnings(main_files, [(a, [h5]), (b, [undated])]) == []
     undated_h5 = [RoutedFile(a, ListedObject(h5.key, 1), "GRP_001")]
     assert h5_older_than_fastq_warnings(undated_h5, [(a, [h5]), (b, [newer])]) == []
+
+
+# --- reads-only re-sequencing orders (h5) ------------------------------------
+
+
+def test_h5_reads_only_top_up_is_not_empty_under_strict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ORDER_B only added reads for the shared GRP_001; the h5 is ORDER_A's.
+    keys = [
+        _h5("ORDER_A", "GRP_001"),
+        f"{PROJ}ORDER_A/GRP_001/raw/RUN1_R1_001.fastq.gz",
+        f"{PROJ}ORDER_B/GRP_001/raw/RUN2_R1_001.fastq.gz",
+    ]
+    assert _run_h5(keys, [*_reseq("ORDER_B"), "--strict"], tmp_path) == 0
+    out = capsys.readouterr().out
+    assert "matched no files" not in out
+    assert (
+        "Reads only: adds FASTQs to derived_from for 1 GroupID(s) shared with ORDER_A"
+        in out
+    )
+    row = _h5_rows(tmp_path / "ORDER_A_h5_info.tsv")[
+        f"s3://{BUCKET}/{_h5('ORDER_A', 'GRP_001')}"
+    ]
+    assert json.loads(row["derived_from"]) == [
+        "example-lab:RUN1_R1_001.fastq.gz",
+        "example-lab:RUN2_R1_001.fastq.gz",
+    ]
+
+
+@pytest.mark.parametrize(
+    "reseq_key",
+    [
+        # Reads only, but for a GroupID the main order does not have.
+        f"{PROJ}ORDER_B/GRP_009/raw/RUN2_R1_001.fastq.gz",
+        # A shared GroupID, but no selected FASTQ in raw/ (derived_from skips it).
+        f"{PROJ}ORDER_B/GRP_001/raw/RUN2_sample.fastq.gz",
+    ],
+)
+def test_h5_order_with_nothing_used_is_still_empty(
+    reseq_key: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    keys = [
+        _h5("ORDER_A", "GRP_001"),
+        f"{PROJ}ORDER_A/GRP_001/raw/RUN1_R1_001.fastq.gz",
+        reseq_key,
+    ]
+    assert _run_h5(keys, [*_reseq("ORDER_B"), "--strict"], tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "Re-sequencing order ORDER_B" in out and "matched no files" in out
+    assert "Reads only" not in out
