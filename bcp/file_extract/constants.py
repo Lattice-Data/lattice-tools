@@ -2,6 +2,30 @@ from __future__ import annotations
 
 DEFAULT_H5_TARGET_FILENAME = "sample_filtered_feature_bc_matrix.h5"
 
+# The pipeline that wrote an h5 is the folder right below processed/:
+# {GroupID}/processed/starsolo/Run_{date}/h5/... is STARsolo, and anything
+# else under processed/ (processed/cellranger/..., or an older layout) is Cell
+# Ranger. A GroupID can hold both.
+PIPELINE_CELLRANGER = "cellranger"
+PIPELINE_STARSOLO = "starsolo"
+PIPELINES = (PIPELINE_CELLRANGER, PIPELINE_STARSOLO)
+PIPELINE_LABELS = {
+    PIPELINE_CELLRANGER: "Cell Ranger",
+    PIPELINE_STARSOLO: "STARsolo",
+}
+# Default h5 basename per pipeline; --target-filename replaces both.
+DEFAULT_H5_TARGET_FILENAMES = {
+    PIPELINE_CELLRANGER: DEFAULT_H5_TARGET_FILENAME,
+    PIPELINE_STARSOLO: "filtered_feature_bc_matrix.h5",
+}
+# Written by the STARsolo pipeline beside h5/, before STAR ran: its r1_files
+# and r2_files lines name the FASTQs STAR read (trimmed/ or raw/, and the
+# FASTQs it pooled from sibling orders).
+STARSOLO_RESOLVED_RUN = "star/resolved_run.txt"
+
+# Info TSV column naming the pipeline each h5 came from.
+PIPELINE_COLUMN = "pipeline"
+
 FASTQ_COLUMNS = [
     "filename",
     "s3_uri",
@@ -176,3 +200,21 @@ TRANSIENT_ERROR_CODES = frozenset(
 )
 
 TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+# Info TSV column naming the order a file was sequenced in. Written only when a
+# run spans --resequencing-orders, so single-order outputs keep today's columns.
+SOURCE_ORDER_COLUMN = "source_order"
+
+# trimmed_fastq mode: the diagnostic TSV's columns.
+TRIMMED_FASTQ_COLUMNS = [
+    "filename",
+    "s3_uri",
+    "read",
+    "size_bytes",
+    "crc64nvme_base64",
+    "read_count",
+    "crc_error",
+    "metadata_error",
+    "group_id",
+    "derived_from",
+]

@@ -1,6 +1,6 @@
 ## File extract
 
-Extract S3 metadata for **FASTQ.gz**, **CRAM**, **Cell Ranger h5**, and **Scale h5ad** matrices. Part of BCP tooling under `bcp/file_extract`.
+Extract S3 metadata for **FASTQ.gz**, **CRAM**, **Cell Ranger and STARsolo h5**, and **Scale h5ad** matrices, plus the STARsolo pipeline's **trimmed FASTQs**. Part of BCP tooling under `bcp/file_extract`.
 
 Requires AWS credentials with read access to the target bucket (standard `boto3` credential chain).
 
@@ -15,6 +15,7 @@ cd bcp
 python -m file_extract --help
 python -m file_extract fastq --help
 python -m file_extract cram --help
+python -m file_extract trimmed_fastq --help
 python -m file_extract h5 --help
 python -m file_extract scale_h5ad --help
 ```
@@ -40,10 +41,12 @@ python -m file_extract fastq s3://example-bucket/path/to/ORDER \
 | `--alias-namespace` | Alias namespace (default: the lab name) |
 | `--out-dir` | Directory for the sheet TSVs (default: alongside `--output`) |
 | `-o`, `--output` | Diagnostic TSV (default: `<order>_fastq_info.tsv`) |
-| `--no-require-raw` | Don't require `/raw/` in the S3 key |
+| `--no-require-raw` | Don't require `/raw/` in the S3 key. Cannot be combined with `--resequencing-orders` |
+| `--resequencing-orders` | Re-sequencing order folders, space- and/or comma-separated. See **Re-sequencing orders** below |
+| `--resequencing-contains-new` | `true` or `false` (default `false`), only with `--resequencing-orders`: whether GroupIDs new to the main order get their own outputs (`true`) or are left out (`false`). See **Re-sequencing orders** below |
 | `--workers` | Process pool size (default: min(64, n_files)) |
 | `--retries` | Max attempts per transient S3 error (default: 5) |
-| `--strict` | Exit 1 if any per-file CRC or metadata fetch fails |
+| `--strict` | Exit 1 if any per-file CRC or metadata fetch fails, or if a `--resequencing-orders` entry matches no files |
 | `-v`, `--verbose` | Debug logging |
 | `-q`, `--quiet` | Disable progress bars |
 
@@ -58,6 +61,18 @@ python -m file_extract fastq s3://example-bucket/path/to/ORDER \
 **Diagnostic columns:** `filename`, `s3_uri`, `read`, `lane`, `size_bytes`, `crc64nvme_base64`, `read_count`, `crc_error`, `metadata_error`, `sample_dir`, `set_alias`
 
 **Guardrails:** warns when R1 and R2 file counts differ, when R2 has no R1, when a set's R1 and R2 report different `read_count` (a truncation signal), when a file carries no read designator, and when `--cro-order` does not appear in the S3 prefix. Exits 1 on an alias collision, before any per-file request is spent. Suggests `--no-require-raw` when zero files match.
+
+**Files outside `raw/`:** without `--no-require-raw`, a `.fastq.gz` that would otherwise be a deliverable but has no `/raw/` in its key is left out of every output. The run lists each one in a warning block printed right after the listing, before any per-file request, and repeats a one-line reminder in the final summary:
+
+```
+WARNING: 2 FASTQ file(s) were SKIPPED because they are not in a raw/ folder.
+These files are NOT in any output:
+  s3://example-bucket/path/to/ORDER/GROUP/processed/x_R1_001.fastq.gz
+  s3://example-bucket/path/to/ORDER/GROUP/processed/x_R2_001.fastq.gz
+To include them, re-run with --no-require-raw.
+```
+
+`_sample` and `unmatched` files are never deliverables and are not listed. At most 50 paths are shown, then `... and N more`. It is a warning only: the exit code is unchanged, even under `--strict`.
 
 ### CRAM mode
 
@@ -80,7 +95,41 @@ Takes every flag from FASTQ mode, plus:
 
 **Diagnostic columns:** `filename`, `s3_uri`, `size_bytes`, `crc64nvme_base64`, `read_count`, `crc_error`, `metadata_error`, `sample_dir`, `set_alias`
 
-**Guardrails:** the FASTQ guardrails that apply, plus warnings when only unmatched CRAMs are found (excluded from output) and when `.ucram` files are present.
+**Guardrails:** the FASTQ guardrails that apply, including the **Files outside `raw/`** warning for `.cram` files, plus warnings when only unmatched CRAMs are found (excluded from output) and when `.ucram` files are present. Unmatched CRAMs and `.ucram` files keep their own warnings and are not repeated in the outside-`raw/` block.
+
+### Trimmed FASTQ mode
+
+The Biohub STARsolo pipeline trims each raw CRAM into FASTQs in `{GroupID}/trimmed/` and, when those exist, aligns them instead of the raw reads (see **STARsolo layout** under H5 mode). `trimmed_fastq` writes a SequenceFile row for each one.
+
+```bash
+python -m file_extract trimmed_fastq s3://example-bucket/path/to/ORDER --lab example-lab
+```
+
+| Flag | Description |
+|------|-------------|
+| `--lab` | **Required.** `example-lab` or `/labs/example-lab/` |
+| `--alias-namespace` | Alias namespace (default: the lab name) |
+| `--out-dir` | Directory for the SequenceFile TSV (default: alongside `--output`) |
+| `-o`, `--output` | Diagnostic TSV (default: `<order>_trimmed_fastq_info.tsv`) |
+| `--workers` | Process pool size (default: min(64, n_files)) |
+| `--retries` | Max attempts per transient S3 error (default: 5) |
+| `--strict` | Exit 1 if any per-file CRC or metadata fetch fails |
+| `-v`, `--verbose` | Debug logging |
+| `-q`, `--quiet` | Disable progress bars |
+
+**Two files per run**, named apart from the `fastq` mode's so running both on one order overwrites neither:
+
+| File | Purpose |
+|------|---------|
+| `<order>_trimmed_SequenceFile.tsv` | One row per trimmed FASTQ, in SequenceFile column order |
+| `<order>_trimmed_fastq_info.tsv` | Diagnostics: `filename` · `s3_uri` · `read` · `size_bytes` · `crc64nvme_base64` · `read_count` · `crc_error` · `metadata_error` · `group_id` · `derived_from` |
+
+- **What matches:** `*.fastq.gz` directly inside a GroupID's `trimmed/` folder, excluding names with `unmatched` (any case). Unlike FASTQ mode, a `_sample` in the name is kept, since it can be part of a library stem. Subfolders such as `trimmed/fastqc/`, any `trimmed/` under `processed/`, and the trimmer's `.csv`/`.json` stats are skipped.
+- **Enrichment:** CRC64NVME from S3 and `read_count` from the companion `-metadata.json`, as in FASTQ mode.
+- **`derived_from`:** trimmed FASTQs are a product of the raw CRAM, not a new sequencing run, so each row's `derived_from` is that CRAM's alias, `["<namespace>:<stem>.cram"]`, where `<stem>` is the FASTQ name minus `_S1_L001_R1_001.fastq.gz`. The CRAM must be in the same GroupID's `raw/`. When it is not, the cell is left blank and the run warns.
+- **No SequenceFileSet sheet.** The raw CRAM's set already describes the sequencing run.
+- **One order per run**; there is no `--resequencing-orders`. Trimmed FASTQs sit in the order whose CRAM they came from, so run once per order.
+- **Alias collisions** are refused before any per-file request, as in FASTQ mode.
 
 ---
 
@@ -126,18 +175,19 @@ One set per (sample directory, read stem), so separate lanes become separate set
 ### Columns left blank on purpose
 
 - **`library`** links to a Library object whose alias is not derivable from the S3 layout: a sample directory `…/GROUP_003_003/raw/` may correspond to library alias `…:library-GROUP-003`, a mapping only the submitter holds. Fill it by lookup — the diagnostic TSV carries `sample_dir` (the directory naming the CRO group) and `set_alias` (the key into the SequenceFileSet sheet) for exactly this.
-- **`derived_from`**, **`description`**, **`submitter_comment`**, **`uuid`** are left for the submitter or the server.
+- **`derived_from`** (except in `trimmed_fastq`, where it names the raw CRAM), **`description`**, **`submitter_comment`**, **`uuid`** are left for the submitter or the server.
 
 ### H5 mode
 
-Point at an order or library prefix, such as `s3://example-bucket/proj/AN00000001`. By default matches `sample_filtered_feature_bc_matrix.h5`, fetches CRC64NVME, hashes each h5 into `md5sum` (see **Matrix md5sum** below), and introspects matrix shape (cell count, feature types). The output file is named from the last prefix segment, so that URI writes `AN00000001_h5_info.tsv`.
+Point at an order or library prefix, such as `s3://example-bucket/proj/AN00000001`. Chooses a pipeline per GroupID (see **Cell Ranger or STARsolo** below), matches that pipeline's h5 by name, fetches CRC64NVME, hashes each h5 into `md5sum` (see **Matrix md5sum** below), and introspects matrix shape (cell count, feature types). The output file is named from the last prefix segment, so that URI writes `AN00000001_h5_info.tsv`.
 
-`sample` is the directory immediately under `per_sample_outs/` in the object key, so it stays correct when the prefix is the order or library directory. `library` remains the folder immediately before `processed/`.
+`sample` is the directory immediately under `per_sample_outs/` in the object key, so it stays correct when the prefix is the order or library directory. For a STARsolo h5, which has no `per_sample_outs/`, it is the GroupID. `library` remains the folder immediately before `processed/`.
 
-`derived_from` is a JSON list of `{lab}:{fastq_filename}` aliases for the selected FASTQs in the sibling `raw/` of that `processed/` parent. Every h5 under one library directory shares that list. Selected FASTQs are `*.fastq.gz` files whose names do not contain `_sample` or `unmatched`. An h5 with no `processed/` segment, or a `raw/` with no selected FASTQs, writes `[]` and a warning.
+For a Cell Ranger h5, `derived_from` is a JSON list of `{lab}:{fastq_filename}` aliases for the selected FASTQs in the sibling `raw/` of that `processed/` parent. Every h5 under one library directory shares that list. Selected FASTQs are `*.fastq.gz` files whose names do not contain `_sample` or `unmatched`. An h5 with no `processed/` segment, or a `raw/` with no selected FASTQs, writes `[]` and a warning. With `--resequencing-orders`, an h5 in the main order's TSV lists the FASTQs from `{GroupID}/raw/` in every order that has its GroupID; see **Re-sequencing orders**. A STARsolo h5 takes the FASTQs STAR actually read instead; see **STARsolo derived_from** below.
 
 ```bash
 python -m file_extract h5 s3://example-bucket/proj/AN00000001 --lab example-lab
+python -m file_extract h5 s3://example-bucket/proj/AN00000001 --lab example-lab --pipeline starsolo
 python -m file_extract h5 s3://example-bucket/proj/AN00000001 --lab example-lab --no-introspect
 python -m file_extract h5 s3://example-bucket/proj/AN00000001 --lab example-lab --no-introspect --no-md5   # CRC and listing only
 python -m file_extract h5 s3://example-bucket/proj/AN00000001/cohort1_batch1_1 --lab example-lab --genome --metrics
@@ -147,18 +197,60 @@ python -m file_extract h5 s3://example-bucket/proj/AN00000001/cohort1_batch1_1 -
 |------|-------------|
 | `--lab` | **Required.** `example-lab` or `/labs/example-lab/`. Prefixes FASTQ aliases in `derived_from` as `<lab>:<filename>` |
 | `-o`, `--output` | Output TSV (default: `<last-segment>_h5_info.tsv`) |
-| `--target-filename` | h5 basename to match (default: `sample_filtered_feature_bc_matrix.h5`) |
+| `--pipeline` | `cellranger` or `starsolo`: which pipeline's h5 to extract. Default: per GroupID, the only one present; a GroupID with both stops the run. See **Cell Ranger or STARsolo** |
+| `--target-filename` | h5 basename to match, for either pipeline (default: `sample_filtered_feature_bc_matrix.h5` for Cell Ranger, `filtered_feature_bc_matrix.h5` for STARsolo). For example `raw_feature_bc_matrix.h5` selects STARsolo's raw matrix |
 | `--no-introspect` | Skip opening the h5: no counts. The CRC and `md5sum` are still written |
 | `--no-md5` | Skip `md5sum`, which reads every h5 in full. Drops the `md5sum` and `md5_error` columns |
 | `--genome` | Add `gene_counts_by_genome` JSON column |
-| `--metrics` | Cross-check against sibling `metrics_summary.csv` |
+| `--metrics` | Cross-check against sibling `metrics_summary.csv`. Cell Ranger only: a STARsolo row says so in `metrics_error` |
 | `--workers` | Positive thread count (default: 8; 64 with `--no-introspect --no-md5`, when each file is one small request). The S3 connection pool is sized to this count |
 | `--retries` | Attempts per transient S3 error, the first included; at least 1 (default: 5) |
-| `--strict` | Exit 1 if any per-file enrichment fails, the `md5sum` read included |
+| `--resequencing-orders` | Re-sequencing order folders, space- and/or comma-separated. See **Re-sequencing orders** below |
+| `--resequencing-contains-new` | `true` or `false` (default `false`), only with `--resequencing-orders`: whether GroupIDs new to the main order get their own outputs (`true`) or are left out (`false`). See **Re-sequencing orders** below |
+| `--strict` | Exit 1 if any per-file enrichment fails, the `md5sum` read included, or if a `--resequencing-orders` entry matches no files |
 | `-v`, `--verbose` | Debug logging |
 | `-q`, `--quiet` | Disable progress bars |
 
-**TSV columns:** `library` · `sample` · `s3_uri` · `size_bytes` · `crc64nvme_base64` · `md5sum` · `derived_from`, then the introspection, `--genome` and `--metrics` columns when on, then one error column per step: `crc_error` · `md5_error` · `h5_error` · `metrics_error`.
+**TSV columns:** `library` · `sample` · `s3_uri` · `size_bytes` · `crc64nvme_base64` · `md5sum` · `derived_from`, then the introspection, `--genome` and `--metrics` columns when on, then one error column per step: `crc_error` · `md5_error` · `h5_error` · `metrics_error`, then `pipeline` (`cellranger` or `starsolo`), then `source_order` with `--resequencing-orders`.
+
+#### STARsolo layout
+
+The Biohub pipeline writes STARsolo output beside the CRO's Cell Ranger output:
+
+```
+{order}/
+  starsolo_sample_map.csv                     order level, not a GroupID
+  STARSolo/Run_<date>_biohub/                 order level: run_summary.csv, run_qc_flags.csv, MultiQC
+  pipeline_info/                              order level
+  {GroupID}/
+    raw/                                      vendor delivery (CRAM or FASTQs)
+    trimmed/                                  optional: FASTQs trimmed from the raw CRAM
+    processed/cellranger/...                  CRO Cell Ranger output, when delivered
+    processed/starsolo/Run_<date>_biohub/
+      h5/filtered_feature_bc_matrix.h5        extracted by default
+      h5/raw_feature_bc_matrix.h5             --target-filename raw_feature_bc_matrix.h5
+      sj/sj_filtered_bc_matrix.h5             not extracted
+      cellcalled/  star/  report/             star/resolved_run.txt feeds derived_from
+```
+
+Only the h5 matrices are in scope, as for Cell Ranger. The BAM (`star/Aligned.sortedByCoord.out.bam`), `star/Solo.out/`, the splice-junction matrix and the order-level QC CSVs are not extracted.
+
+#### Cell Ranger or STARsolo
+
+The pipeline that wrote an h5 is the folder right below `processed/`: `processed/starsolo/` is STARsolo, and anything else under `processed/` is Cell Ranger. Folder markers (keys ending in `/`, as the S3 console writes) count as neither. A GroupID can hold both, and their default names overlap (Cell Ranger count runs also write `outs/filtered_feature_bc_matrix.h5`), so the pipeline is chosen per GroupID, never by whichever file matches a name:
+
+- **Without `--pipeline`:** a GroupID with only one pipeline under `processed/` uses it. A GroupID with both stops the run with exit 1, before any per-file request and with no output written, listing those GroupIDs and asking for `--pipeline`. Presence is judged by every file under `processed/<pipeline>/`, not only matching h5s.
+- **With `--pipeline`:** only that pipeline's h5s are written. GroupIDs that have `processed/` output but none from it are counted in one warning and get no row.
+- A GroupID whose `processed/starsolo/` holds more than one `Run_*` folder gets one row per run and a warning to keep only the one to submit.
+
+#### STARsolo derived_from
+
+A STARsolo h5's `derived_from` is the FASTQs listed on the `r1_files` and `r2_files` lines of its run's `star/resolved_run.txt`, each written as `<lab>:<basename>`, sorted and without duplicates. Those are the files STAR actually read: the `trimmed/` FASTQs when the pipeline trimmed, the `raw/` FASTQs otherwise, and FASTQs it pooled from sibling orders.
+
+- **Values** are split on commas and on whitespace, and each path is reduced to its basename.
+- **An h5 directly in `processed/starsolo/`**, not in a run folder, has no `resolved_run.txt` to read, so it is treated as below. Any folder there counts as the run folder, and its `star/resolved_run.txt` is read.
+- **Missing or unreadable file, or no FASTQs listed:** `derived_from` is `[]`, never a guess from `raw/`, the run warns, and the h5 is listed under failures, so `--strict` exits 1.
+- **Inputs not found in any order searched:** they stay in `derived_from`, and one warning per run names them. That usually means STAR pooled reads from an order not passed with `--resequencing-orders`.
 
 **Optional introspection dependencies** (only needed without `--no-introspect`):
 
@@ -227,6 +319,95 @@ DB2's RawMatrixFile and ProcessedMatrixFile take an `md5sum`, and raise a `missi
 - **Concurrency:** each worker holds one streaming GET open for a whole file, so the S3 connection pool is sized to `--workers` in both modes.
 - **Ctrl-C** cancels the files not yet started. The streams already in flight finish, since a thread cannot be interrupted.
 - **Before DB2 releases the property:** the info TSV carries `md5sum` whether or not the workbook's matrix-file tab has the column yet. Leave it out of the sheet until the RawMatrixFile and ProcessedMatrixFile schemas accept it.
+
+---
+
+## Re-sequencing orders
+
+An order is sometimes sequenced again under a new CRO order. `fastq`, `cram` and `h5` take those re-sequencing orders with `--resequencing-orders`, beside the main order, and route every re-sequenced file by its **GroupID**. `scale_h5ad` does not take the flag.
+
+```bash
+python -m file_extract fastq s3://czi-novogene/labalpha/ORDER_A \
+  --resequencing-orders s3://czi-novogene/labalpha/ORDER_B,s3://czi-novogene/labalpha/ORDER_C \
+  --resequencing-contains-new true \
+  --lab example-lab --cro-order ORDER_A --is-pilot-order false \
+  --sequencing-platform "Ultima Genomics UG 100"
+```
+
+### Routing
+
+A file's GroupID is the first folder below its order: `ORDER_B/GRP_001/raw/…` has GroupID `GRP_001`. The main order's GroupIDs come from the files it matched.
+
+- **GroupID the main order also has:** the file is **added** to the main order's outputs, next to the main order's own files. Nothing from the main order is replaced or removed.
+- **GroupID new to the main order:** depends on `--resequencing-contains-new`:
+  - **`true`:** the file goes into a separate set of outputs named after the re-sequencing order it came from.
+  - **`false`** (the default): the new GroupIDs are re-sequencing for a separate order, so their files are left out of every output and never fetched. The run counts them per order under `New GroupIDs, NOT written` and prints how many files were left out.
+
+So with `ORDER_A` holding `GRP_001` and `GRP_002`, `ORDER_B` holding `GRP_001` and `GRP_003`, and `ORDER_C` holding only `GRP_002`:
+
+| Output set | Contains |
+|---|---|
+| `ORDER_A_fastq_info.tsv`, `ORDER_A_SequenceFile.tsv`, `ORDER_A_SequenceFileSet.tsv` | All of `ORDER_A`, plus `ORDER_B`'s `GRP_001` files and `ORDER_C`'s `GRP_002` files |
+| `ORDER_B_fastq_info.tsv`, `ORDER_B_SequenceFile.tsv`, `ORDER_B_SequenceFileSet.tsv` | `ORDER_B`'s `GRP_003` files only |
+
+`ORDER_C` gets no output set of its own because it brought no new GroupIDs. The table is for `--resequencing-contains-new true`, as in the example command. With the default `false`, the `ORDER_B` row goes too: its `GRP_003` files are left out, and only the `ORDER_A` outputs are written. `h5` works the same way, with one `<order>_h5_info.tsv` per output set.
+
+### h5: GroupIDs come from folders, one processed/ per pipeline
+
+For `h5`, an order's GroupIDs are every folder directly below it, whatever it holds, except the STARsolo pipeline's order-level folders `STARSolo/` and `pipeline_info/` (and files such as `starsolo_sample_map.csv` sitting directly in the order). A main-order GroupID with only `raw/` (no `processed/`) is still the main order's, so the h5 a re-sequencing order made for it is written to the main order's `<order>_h5_info.tsv`.
+
+**`derived_from` spans every order.** A re-processed matrix for a shared GroupID is built from both runs' reads. So for each h5 in the main order's TSV, `derived_from` lists the selected FASTQs from `{GroupID}/raw/` in every order that has that GroupID folder, as one sorted list without duplicates, the same sort a single-order run uses. That holds whichever order the h5 sits in. With `ORDER_A/GRP_001/raw/RUN1_*` and `ORDER_B/GRP_001/{raw/RUN2_*, processed/…}`, the `GRP_001` row lists both the `RUN1` and `RUN2` FASTQs. h5s in a re-sequencing order's own TSV (new GroupIDs) still use only their own `raw/`. If none of the `raw/` folders has a selected FASTQ, the row gets `[]` and one warning naming them. A STARsolo h5 ignores all of this and takes the FASTQs its `star/resolved_run.txt` names, which already include those pooled from sibling orders (see **STARsolo derived_from**). Every order's FASTQ listing is searched for them.
+
+**The pipeline is chosen per GroupID across orders.** A GroupID's pipelines are pooled over every order that holds it, so the common Biohub case, STARsolo output written into the main order and the CRO's Cell Ranger re-run in the re-sequencing order, has two pipelines and needs `--pipeline`. Without it the run stops before any per-file request, naming each such GroupID and which order holds which pipeline:
+
+```
+error: 1 GroupID(s) have both Cell Ranger and STARsolo output under processed/, so which matrix to extract cannot be chosen; pass --pipeline cellranger or --pipeline starsolo:
+  GroupID GRP_001 (ORDER_A: STARsolo; ORDER_B: Cell Ranger)
+```
+
+With `--resequencing-contains-new false` (the default), GroupIDs new to the main order are left out unread, so they never need a choice. A re-sequencing order left with no h5 only because `--pipeline` chose the other pipeline is warned about but is not an empty order, so `--strict` does not fail on it. `--pipeline starsolo` then writes the main order's STARsolo h5, and `--pipeline cellranger` routes the re-sequencing order's Cell Ranger h5 into the main order's TSV, as for any shared GroupID.
+
+A GroupID in both the main order and a re-sequencing order must have the chosen pipeline's output in exactly one `processed/` folder across those orders. Output from the other pipeline does not count, and with `--pipeline` only that pipeline is checked. If more than one order has it (whether or not it holds the target h5), the run stops with exit 1 before any per-file request, writes no output, and prints each such GroupID with its `processed/` folders:
+
+```
+error: 1 GroupID(s) in both the main order and a re-sequencing order have one pipeline's output in more than one processed/ folder; each such GroupID must have it in exactly one:
+  GroupID GRP_001: Cell Ranger output in
+    s3://czi-novogene/labalpha/ORDER_A/GRP_001/processed/ (main order ORDER_A)
+    s3://czi-novogene/labalpha/ORDER_B/GRP_001/processed/ (re-sequencing order ORDER_B)
+Keep one processed/ folder per GroupID and pipeline, then re-run.
+```
+
+GroupIDs new to the main order are not checked. To find folders, `h5` lists every key in each order, not only the h5s.
+
+### Rows and columns
+
+- **Sets stay per sequencing run.** A `SequenceFileSet` is still one folder plus one name stem, so a re-sequenced run gets its own set rows; it never fills slots on the original run's rows.
+- **`CRO_order`** on each set row is the order the files were actually sequenced in: a `RUN2` set from `ORDER_B` says `ORDER_B`, even in `ORDER_A`'s sheet. `is_pilot_order` and `sequencing_platform` come from the flags for every set.
+- **`source_order`** is added as the last column of every info TSV, naming the order each file came from. It appears only with `--resequencing-orders`, so single-order outputs are unchanged.
+- **Order IDs** are the last folder of each re-sequencing path, used for `CRO_order` and for the output file names. The main order's ID is `--cro-order` (`fastq`, `cram`) or its last folder (`h5`).
+- **Where files go:** `-o/--output` names only the main order's info TSV. The other sets' files go in `--out-dir` (`fastq`, `cram`) or beside `--output` (`h5`).
+- **One pass:** for `fastq` and `cram`, every output set is checked for alias collisions together and every file is fetched in one pass, so a filename repeated across orders is caught before any per-file request.
+
+### Requirements, checked before any per-file request
+
+- **10x layout only.** Every file in every order must be `{order}/{GroupID}/raw/{file}` (`fastq`, `cram`) or `{order}/{GroupID}/processed/…` (`h5`). Scale and sci deliveries (`{order}/{experiment_id}/raw/{RunID}/{file}`) put an experiment id in that first folder and are refused, as is a file directly in an order folder or a GroupID of `raw`, `processed` or `per_sample_outs` (which means the path given was not the order folder). Exit 1, naming the first paths.
+- **Same bucket** as the main order, and a folder rather than a whole bucket.
+- **No overlap:** a re-sequencing order cannot equal, sit inside, or contain the main order or another re-sequencing order, and no two orders may share an order ID.
+- **Not with `--no-require-raw`**, since routing needs every file under `raw/`.
+- **`--resequencing-contains-new`** takes `true` or `false`, defaults to `false`, and is refused without `--resequencing-orders`.
+
+Problems with the paths themselves exit 2 before any S3 call.
+
+### What the run prints
+
+For each order, the run prints how many files it matched and where they went, as counts only (`1 GroupID(s), 2 file(s)`). GroupID names are not listed. The main order shows its file and GroupID counts. Each re-sequencing order shows its file count, then how many GroupIDs and files were added to the main order, and how many were written to its own outputs or left out.
+
+### Warnings
+
+- A re-sequencing order that matched no files (exit 1 under `--strict`).
+- A re-sequencing order whose GroupIDs are all new, which often means the wrong order was passed.
+- A new GroupID that differs from a main one only by `-`/`_` or case. It is still treated as new, so with `--resequencing-contains-new false` it is left out.
+- The **Files outside `raw/`** block, grouped by order, without the `--no-require-raw` suggestion.
 
 ---
 

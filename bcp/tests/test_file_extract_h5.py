@@ -129,6 +129,7 @@ def test_h5_columns_variants() -> None:
         "crc64nvme_base64",
         "derived_from",
         "crc_error",
+        "pipeline",
     ]
     hashed = h5_columns(
         do_introspect=False, do_genome=False, do_metrics=False, do_md5=True
@@ -143,6 +144,7 @@ def test_h5_columns_variants() -> None:
         "derived_from",
         "crc_error",
         "md5_error",
+        "pipeline",
     ]
     introspect = h5_columns(
         do_introspect=True, do_genome=False, do_metrics=False, do_md5=True
@@ -162,6 +164,7 @@ def test_h5_columns_variants() -> None:
         "crc_error",
         "md5_error",
         "h5_error",
+        "pipeline",
     ]
     full = h5_columns(do_introspect=True, do_genome=True, do_metrics=True, do_md5=True)
     assert "gene_counts_by_genome" in full
