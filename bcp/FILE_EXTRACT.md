@@ -276,9 +276,25 @@ So with `ORDER_A` holding `GRP_001` and `GRP_002`, `ORDER_B` holding `GRP_001` a
 
 `ORDER_C` gets no output set of its own because it brought no new GroupIDs. The table is for `--resequencing-contains-new true`, as in the example command. With the default `false`, the `ORDER_B` row goes too: its `GRP_003` files are left out, and only the `ORDER_A` outputs are written. `h5` works the same way, with one `<order>_h5_info.tsv` per output set.
 
-### h5: GroupIDs come from folders, one processed/ each
+### h5: main GroupIDs come from raw/, the re-sequencing order's processed/ wins
 
-For `h5`, an order's GroupIDs are the folders directly below it that hold a `raw/` or `processed/` folder. Any other top-level folder, such as a `STARSolo/` folder of run reports, is not a GroupID. A main-order GroupID with only `raw/` (no `processed/`) is still the main order's, so the h5 a re-sequencing order made for it is written to the main order's `<order>_h5_info.tsv`.
+For `h5`, an order's GroupIDs are the folders directly below it that hold a `raw/` or `processed/` folder. Any other top-level folder, such as a `STARSolo/` folder of run reports, is not a GroupID.
+
+**The main order's GroupIDs are its folders with `raw/`.** A main GroupID with only `raw/` (no `processed/`) is still the main order's, so the h5 a re-sequencing order made for it is written to the main order's `<order>_h5_info.tsv`. A main-order h5 under a GroupID that has no `raw/` in the main order is skipped and left out of every output, with an error:
+
+```
+ERROR: GroupID GRP_002: the main order ORDER_A has 1 h5 file(s) under GRP_002/processed/ but no GRP_002/raw/ folder, so it is not a main-order GroupID; skipped, not in any output
+```
+
+**When both have `processed/`, the re-sequencing order wins.** If a main GroupID has `processed/` in the main order and in one re-sequencing order, the re-sequencing order's h5 is kept (it is the later processing), and the main order's h5s for that GroupID are skipped and left out of every output, with an error:
+
+```
+ERROR: GroupID GRP_001: both the main order ORDER_A and re-sequencing order ORDER_B have GRP_001/processed/; keeping ORDER_B's (the re-sequencing order wins) and skipping the main order's (1 h5 file(s), not in any output)
+```
+
+A `processed/` folder counts whether or not it holds `--target-filename`. If two or more re-sequencing orders have `processed/` for the same main GroupID, there is no rule to choose one, so the run stops with exit 1 before any per-file request, writes no output, and names each `processed/` folder.
+
+These errors are printed before any per-file request. The run goes on, and they do not change the exit code, even under `--strict`. GroupIDs new to the main order are not checked. To find folders, `h5` lists every key in each order, not only the h5s.
 
 **`derived_from` spans every order.** A re-processed matrix for a shared GroupID is built from both runs' reads. So for each h5 in the main order's TSV, `derived_from` lists the selected FASTQs from `{GroupID}/raw/` in every order that has that GroupID folder, as one sorted list without duplicates, the same sort a single-order run uses. That holds whichever order the h5 sits in. With `ORDER_A/GRP_001/raw/RUN1_*` and `ORDER_B/GRP_001/{raw/RUN2_*, processed/…}`, the `GRP_001` row lists both the `RUN1` and `RUN2` FASTQs. h5s in a re-sequencing order's own TSV (new GroupIDs) still use only their own `raw/`. If none of the `raw/` folders has a selected FASTQ, the row gets `[]` and one warning naming them.
 
@@ -327,7 +343,7 @@ For each order, the run prints how many files it matched and where they went, as
 
 ### Warnings
 
-- A re-sequencing order that matched no files (exit 1 under `--strict`). In `h5`, a reads-only top-up is not empty: an order with no h5 that has selected FASTQs in `{GroupID}/raw/` for GroupIDs the main order shares is used through `derived_from`. It gets no warning, does not fail `--strict`, and prints `Reads only: adds FASTQs to derived_from for N GroupID(s) shared with <main order>`.
+- A re-sequencing order that matched no files (exit 1 under `--strict`). In `h5`, a reads-only top-up is not empty: an order with no h5 that has selected FASTQs in `{GroupID}/raw/` for main GroupIDs that have a row in the main order's TSV is used through `derived_from`. Shared GroupIDs with no h5 in any order don't count, since no row lists their FASTQs. It gets no warning, does not fail `--strict`, and prints `Reads only: adds FASTQs to derived_from for N GroupID(s) shared with <main order>`.
 - A re-sequencing order whose GroupIDs are all new, which often means the wrong order was passed.
 - `h5`: an h5 in the main order's TSV that is older than another order's FASTQs for its GroupID. See **`derived_from` spans every order** above.
 - A new GroupID that differs from a main one only by `-`/`_` or case. It is still treated as new, so with `--resequencing-contains-new false` it is left out.

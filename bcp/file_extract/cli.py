@@ -46,8 +46,9 @@ from .orders import (
     OutputSet,
     Routing,
     check_layout,
-    check_single_processed,
+    h5_group_ids_in_main,
     parse_order_prefixes,
+    resolve_main_h5s,
     route,
     scan_order_folders,
 )
@@ -95,6 +96,14 @@ def _print_failures(
             print(f"      detail: {err2}")
     if len(failures) > limit:
         print(f"  ... and {len(failures) - limit} more")
+
+
+def _print_errors(errors: list[str], limit: int = PRINT_LIMIT) -> None:
+    """ERROR lines for files skipped by a rule; the run goes on."""
+    for error in errors[:limit]:
+        print(f"  ERROR: {error}")
+    if len(errors) > limit:
+        print(f"  ... and {len(errors) - limit} more error(s)")
 
 
 def _print_warnings(warnings: list[str], limit: int = PRINT_LIMIT) -> None:
@@ -738,17 +747,21 @@ def _run_h5_orders(args: argparse.Namespace) -> int:
     ]
     # Refuse anything but the 10x layout before a single file is read.
     check_layout(listings, PROCESSED_LAYOUT)
-    # A GroupID in the main and a re-sequencing order must have one processed/.
-    check_single_processed(folders)
+    # Main GroupIDs are the main order's raw/ folders. Skip a main h5 with no
+    # raw/, and a main h5 whose GroupID a re-sequencing order also processed
+    # (the re-sequencing order wins); stop if two re-sequencing orders did.
+    resolution = resolve_main_h5s(listings, folders)
+    main_group_ids = folders[0].with_raw
+    _print_errors(resolution.errors)
+    # A re-sequencing order's FASTQs are used only for GroupIDs with a row in
+    # the main TSV, so only those make a reads-only top-up.
+    in_main = h5_group_ids_in_main(resolution.listings, main_group_ids)
     routing = route(
-        listings,
-        main_group_ids=folders[0].group_ids,
+        resolution.listings,
+        main_group_ids=main_group_ids,
         include_new=args.resequencing_contains_new,
-        # A reads-only top-up (raw/ only, for shared GroupIDs) is used through
-        # derived_from, so it is not an empty order.
         reads_only_shared={
-            f.order.cro_order: len(f.with_fastqs & folders[0].group_ids)
-            for f in folders[1:]
+            f.order.cro_order: len(f.with_fastqs & in_main) for f in folders[1:]
         },
     )
     _print_routing(routing)

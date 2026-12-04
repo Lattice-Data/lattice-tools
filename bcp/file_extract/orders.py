@@ -317,14 +317,17 @@ class Routing:
 class OrderFolders:
     """The GroupID folders one order has, and which of them have processed/.
 
-    ``with_fastqs`` holds the GroupIDs whose ``raw/`` has a selected FASTQ,
-    when :func:`scan_order_folders` was given a FASTQ test.
+    ``with_raw`` holds the GroupIDs with a ``raw/`` folder, which is what
+    makes a GroupID the main order's. ``with_fastqs`` holds the GroupIDs whose
+    ``raw/`` has a selected FASTQ, when :func:`scan_order_folders` was given a
+    FASTQ test.
     """
 
     order: OrderPrefix
     group_ids: frozenset[str]
     processed: frozenset[str]
     with_fastqs: frozenset[str] = frozenset()
+    with_raw: frozenset[str] = frozenset()
 
 
 def scan_order_folders(
@@ -342,6 +345,7 @@ def scan_order_folders(
     group_ids: set[str] = set()
     processed: set[str] = set()
     with_fastqs: set[str] = set()
+    with_raw: set[str] = set()
     for obj in objects:
         parts = obj.key[len(order.prefix) :].split("/")
         if len(parts) < 3 or not parts[0] or parts[0] in STRUCTURAL_FOLDERS:
@@ -351,50 +355,135 @@ def scan_order_folders(
         group_ids.add(parts[0])
         if parts[1] == "processed":
             processed.add(parts[0])
-        elif is_fastq is not None and is_fastq(obj.key):
+            continue
+        with_raw.add(parts[0])
+        if is_fastq is not None and is_fastq(obj.key):
             with_fastqs.add(parts[0])
     return OrderFolders(
-        order, frozenset(group_ids), frozenset(processed), frozenset(with_fastqs)
+        order,
+        frozenset(group_ids),
+        frozenset(processed),
+        frozenset(with_fastqs),
+        frozenset(with_raw),
     )
 
 
-def check_single_processed(folders: Sequence[OrderFolders]) -> None:
-    """Refuse a shared GroupID with more than one processed/ folder.
+@dataclass
+class MainH5Resolution:
+    """The h5 listings to route, after the main order's h5s are checked."""
 
-    ``folders`` holds the main order first. For each GroupID folder the main
-    order shares with at least one re-sequencing order, at most one of those
-    orders may have ``{GroupID}/processed/``; with two, which one is the
-    deliverable cannot be chosen here, so the run stops before any file is
-    read. Raises one OrderError naming every such GroupID and its folders.
+    listings: list[tuple[OrderPrefix, list[ListedObject]]]
+    # One ERROR line per GroupID whose main-order h5s were skipped.
+    errors: list[str] = field(default_factory=list)
+    skipped: int = 0
+
+
+def resolve_main_h5s(
+    listings: Sequence[tuple[OrderPrefix, Sequence[ListedObject]]],
+    folders: Sequence[OrderFolders],
+) -> MainH5Resolution:
+    """Apply the h5 rules for the main order's GroupIDs and processed/ folders.
+
+    ``listings`` (the matched h5s) and ``folders`` hold the main order first.
+    The main order's GroupIDs are its folders with ``raw/``. Then:
+
+    - a main-order h5 under a GroupID with no ``raw/`` in the main order is
+      skipped, with an ERROR line;
+    - for a main GroupID that one re-sequencing order also has ``processed/``
+      for, the re-sequencing order wins: the main order's h5s for that GroupID
+      are skipped, with an ERROR line;
+    - two or more re-sequencing orders with ``processed/`` for the same main
+      GroupID cannot be decided, so the run stops: OrderError, before any file
+      is read.
+
+    Skipped h5s are in no output. The other orders' listings are unchanged.
     """
     if not folders or not folders[0].order.is_primary:
-        raise ValueError("check_single_processed() needs the main order first")
+        raise ValueError("resolve_main_h5s() needs the main order first")
     main = folders[0]
-    duplicated: dict[str, list[OrderPrefix]] = {}
-    for gid in sorted(main.group_ids):
-        spanning = [f for f in folders if gid in f.group_ids]
-        if len(spanning) < 2:
-            continue
-        with_processed = [f.order for f in spanning if gid in f.processed]
-        if len(with_processed) > 1:
-            duplicated[gid] = with_processed
-    if not duplicated:
-        return
+    main_order, main_objects = listings[0]
 
-    lines = [
-        f"{len(duplicated)} GroupID(s) in both the main order and a "
-        "re-sequencing order have more than one processed/ folder; each such "
-        "GroupID must have exactly one:"
-    ]
-    for gid, orders in duplicated.items():
-        lines.append(f"  GroupID {gid}:")
-        lines.extend(
-            f"    {s3_uri_for(o.bucket, f'{o.prefix}{gid}/processed/')}"
-            f" ({o.role} order {o.cro_order})"
-            for o in orders
+    undecided: dict[str, list[OrderPrefix]] = {}
+    reseq_wins: dict[str, OrderPrefix] = {}
+    for gid in sorted(main.with_raw):
+        reseq_processed = [f.order for f in folders[1:] if gid in f.processed]
+        if len(reseq_processed) > 1:
+            undecided[gid] = reseq_processed
+        elif reseq_processed and gid in main.processed:
+            reseq_wins[gid] = reseq_processed[0]
+    if undecided:
+        lines = [
+            f"{len(undecided)} GroupID(s) of the main order have processed/ in "
+            "more than one re-sequencing order; which is the deliverable cannot "
+            "be chosen:"
+        ]
+        for gid, orders in undecided.items():
+            lines.append(f"  GroupID {gid}:")
+            lines.extend(
+                f"    {s3_uri_for(o.bucket, f'{o.prefix}{gid}/processed/')}"
+                f" (re-sequencing order {o.cro_order})"
+                for o in orders
+            )
+        lines.append(
+            "Keep one re-sequencing processed/ folder per GroupID, then re-run."
         )
-    lines.append("Keep one processed/ folder per GroupID, then re-run.")
-    raise OrderError("\n".join(lines))
+        raise OrderError("\n".join(lines))
+
+    no_raw: dict[str, int] = {}
+    overridden: dict[str, int] = {}
+    kept: list[ListedObject] = []
+    for obj in main_objects:
+        gid = group_id_for(obj.key, main_order.prefix)
+        if gid not in main.with_raw:
+            no_raw[gid] = no_raw.get(gid, 0) + 1
+        elif gid in reseq_wins:
+            overridden[gid] = overridden.get(gid, 0) + 1
+        else:
+            kept.append(obj)
+
+    errors: list[str] = []
+    for gid, count in sorted(no_raw.items()):
+        errors.append(
+            f"GroupID {gid}: the main order {main_order.cro_order} has "
+            f"{count} h5 file(s) under {gid}/processed/ but no {gid}/raw/ "
+            "folder, so it is not a main-order GroupID; skipped, not in any "
+            "output"
+        )
+    for gid in sorted(reseq_wins):
+        winner = reseq_wins[gid]
+        count = overridden.get(gid, 0)
+        errors.append(
+            f"GroupID {gid}: both the main order {main_order.cro_order} and "
+            f"re-sequencing order {winner.cro_order} have {gid}/processed/; "
+            f"keeping {winner.cro_order}'s (the re-sequencing order wins) and "
+            f"skipping the main order's ({count} h5 file(s), not in any output)"
+        )
+    resolved = [(main_order, kept)] + [(o, list(objs)) for o, objs in listings[1:]]
+    return MainH5Resolution(
+        listings=resolved,
+        errors=errors,
+        skipped=sum(no_raw.values()) + sum(overridden.values()),
+    )
+
+
+def h5_group_ids_in_main(
+    listings: Sequence[tuple[OrderPrefix, Sequence[ListedObject]]],
+    main_group_ids: Iterable[str],
+) -> set[str]:
+    """GroupIDs that will have a row in the main order's h5 TSV.
+
+    The main order's own h5s, plus every re-sequencing h5 whose GroupID is the
+    main order's (``route()`` adds those to the main set). Only these rows get
+    ``derived_from``, so only these GroupIDs use another order's FASTQs.
+    """
+    main_groups = set(main_group_ids)
+    found = {group_id_for(o.key, listings[0][0].prefix) for o in listings[0][1]}
+    for order, objects in listings[1:]:
+        for obj in objects:
+            gid = group_id_for(obj.key, order.prefix)
+            if gid in main_groups:
+                found.add(gid)
+    return found
 
 
 def _normalized(group_id: str) -> str:

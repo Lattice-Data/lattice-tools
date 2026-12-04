@@ -11,10 +11,11 @@ from file_extract.orders import (
     OrderError,
     OrderPrefix,
     check_layout,
-    check_single_processed,
+    h5_group_ids_in_main,
     group_id_for,
     order_id_from_prefix,
     parse_order_prefixes,
+    resolve_main_h5s,
     route,
     scan_order_folders,
     split_order_values,
@@ -387,42 +388,109 @@ def test_scan_order_folders_counts_raw_only_groups() -> None:
     assert folders.processed == {"GRP_002"}
 
 
-def test_check_single_processed_allows_one_processed_per_shared_group() -> None:
+def _resolve(*orders_rel):
+    """resolve_main_h5s over (order, rel keys...) tuples, main first."""
+    folders = [_folders(o, *rel) for o, *rel in orders_rel]
+    listings = [
+        (o, [x for x in _objects(o.prefix, *rel) if x.key.endswith(".h5")])
+        for o, *rel in orders_rel
+    ]
+    return resolve_main_h5s(listings, folders)
+
+
+def test_resolve_main_h5s_keeps_one_processed_per_shared_group() -> None:
     a = OrderPrefix(BUCKET, "proj/ORDER_A/", "ORDER_A", is_primary=True)
     b = OrderPrefix(BUCKET, "proj/ORDER_B/", "ORDER_B")
     c = OrderPrefix(BUCKET, "proj/ORDER_C/", "ORDER_C")
-    check_single_processed(
-        [
-            _folders(a, "GRP_001/raw/x.fastq.gz", "GRP_002/processed/m.h5"),
-            _folders(b, "GRP_001/processed/m.h5", "GRP_003/processed/m.h5"),
-            # GRP_003 is not the main order's, so two processed/ is not checked.
-            _folders(c, "GRP_002/raw/y.fastq.gz", "GRP_003/processed/m.h5"),
-        ]
+    result = _resolve(
+        (
+            a,
+            "GRP_001/raw/x.fastq.gz",
+            "GRP_002/raw/y.fastq.gz",
+            "GRP_002/processed/m.h5",
+        ),
+        (b, "GRP_001/processed/m.h5", "GRP_003/processed/m.h5"),
+        # GRP_003 is not the main order's, so two processed/ is not checked.
+        (c, "GRP_002/raw/z.fastq.gz", "GRP_003/processed/m.h5"),
     )
+    assert result.errors == []
+    assert result.skipped == 0
+    assert [o.key for o in result.listings[0][1]] == [
+        "proj/ORDER_A/GRP_002/processed/m.h5"
+    ]
 
 
-def test_check_single_processed_errors_and_names_every_folder() -> None:
+def test_resolve_main_h5s_skips_main_h5_without_raw() -> None:
+    a = OrderPrefix(BUCKET, "proj/ORDER_A/", "ORDER_A", is_primary=True)
+    b = OrderPrefix(BUCKET, "proj/ORDER_B/", "ORDER_B")
+    result = _resolve(
+        (
+            a,
+            "GRP_001/raw/x.fastq.gz",
+            "GRP_001/processed/m.h5",
+            "GRP_002/processed/m.h5",
+        ),
+        (b, "GRP_003/processed/m.h5"),
+    )
+    assert [o.key for o in result.listings[0][1]] == [
+        "proj/ORDER_A/GRP_001/processed/m.h5"
+    ]
+    assert result.skipped == 1
+    assert len(result.errors) == 1
+    assert result.errors[0].startswith(
+        "GroupID GRP_002: the main order ORDER_A has 1 h5"
+    )
+    assert "no GRP_002/raw/ folder" in result.errors[0]
+
+
+def test_resolve_main_h5s_reseq_processed_wins_over_main() -> None:
+    a = OrderPrefix(BUCKET, "proj/ORDER_A/", "ORDER_A", is_primary=True)
+    b = OrderPrefix(BUCKET, "proj/ORDER_B/", "ORDER_B")
+    result = _resolve(
+        (a, "GRP_001/raw/x.fastq.gz", "GRP_001/processed/m.h5"),
+        (b, "GRP_001/raw/y.fastq.gz", "GRP_001/processed/m.h5"),
+    )
+    assert result.listings[0][1] == []
+    assert [o.key for o in result.listings[1][1]] == [
+        "proj/ORDER_B/GRP_001/processed/m.h5"
+    ]
+    assert result.skipped == 1
+    assert result.errors == [
+        "GroupID GRP_001: both the main order ORDER_A and re-sequencing order "
+        "ORDER_B have GRP_001/processed/; keeping ORDER_B's (the re-sequencing "
+        "order wins) and skipping the main order's (1 h5 file(s), not in any output)"
+    ]
+
+
+def test_resolve_main_h5s_stops_when_two_reseq_orders_processed() -> None:
     a = OrderPrefix(BUCKET, "proj/ORDER_A/", "ORDER_A", is_primary=True)
     b = OrderPrefix(BUCKET, "proj/ORDER_B/", "ORDER_B")
     c = OrderPrefix(BUCKET, "proj/ORDER_C/", "ORDER_C")
     with pytest.raises(OrderError) as exc:
-        check_single_processed(
-            [
-                _folders(a, "GRP_001/raw/x.fastq.gz", "GRP_002/processed/m.h5"),
-                _folders(b, "GRP_001/processed/m.h5"),
-                _folders(c, "GRP_001/processed/m.h5", "GRP_002/processed/m.h5"),
-            ]
+        _resolve(
+            (a, "GRP_001/raw/x.fastq.gz", "GRP_001/processed/m.h5"),
+            (b, "GRP_001/processed/m.h5"),
+            (c, "GRP_001/processed/m.h5"),
         )
     message = str(exc.value)
-    assert message.startswith("2 GroupID(s)")
-    for uri in (
-        f"s3://{BUCKET}/proj/ORDER_B/GRP_001/processed/",
-        f"s3://{BUCKET}/proj/ORDER_C/GRP_001/processed/",
-        f"s3://{BUCKET}/proj/ORDER_A/GRP_002/processed/",
-        f"s3://{BUCKET}/proj/ORDER_C/GRP_002/processed/",
-    ):
-        assert uri in message
+    assert message.startswith("1 GroupID(s)")
+    assert f"s3://{BUCKET}/proj/ORDER_B/GRP_001/processed/" in message
+    assert f"s3://{BUCKET}/proj/ORDER_C/GRP_001/processed/" in message
     assert f"s3://{BUCKET}/proj/ORDER_A/GRP_001/processed/" not in message
+
+
+def test_h5_group_ids_in_main_counts_only_groups_with_an_h5() -> None:
+    a = OrderPrefix(BUCKET, "proj/ORDER_A/", "ORDER_A", is_primary=True)
+    b = OrderPrefix(BUCKET, "proj/ORDER_B/", "ORDER_B")
+    listings = [
+        (a, _objects(a.prefix, "GRP_002/processed/m.h5")),
+        (b, _objects(b.prefix, "GRP_003/processed/m.h5", "GRP_009/processed/m.h5")),
+    ]
+    # GRP_001 is a main GroupID with no h5 anywhere; GRP_009 is not the main's.
+    assert h5_group_ids_in_main(listings, {"GRP_001", "GRP_002", "GRP_003"}) == {
+        "GRP_002",
+        "GRP_003",
+    }
 
 
 def test_route_main_group_ids_route_raw_only_groups_to_main() -> None:
