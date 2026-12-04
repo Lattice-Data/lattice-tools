@@ -4,6 +4,7 @@ import csv
 import io
 import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
 from tqdm import tqdm
@@ -21,6 +22,7 @@ from .constants import (
 from .fastq import is_target_file
 from .h5_introspect import introspect_h5
 from .models import NO_ERROR_MESSAGE, ListedObject, RunSummary, failure_detail
+from .orders import OrderPrefix, RoutedFile
 from .retry import retry_with_backoff
 from .s3_utils import (
     fetch_crc64nvme,
@@ -348,6 +350,65 @@ def derived_from_cells(
             summary.warnings.append(empty_raw_fastq_warning(raw_prefix))
         cells[key] = json.dumps(aliases)
     return cells
+
+
+def _utc(when: datetime) -> str:
+    if when.tzinfo is not None:
+        when = when.astimezone(timezone.utc)
+    return when.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def h5_older_than_fastq_warnings(
+    main_files: Sequence[RoutedFile],
+    listings: Sequence[tuple[OrderPrefix, Sequence[ListedObject]]],
+) -> list[str]:
+    """Warn when a main-set h5 predates FASTQs another order adds to it.
+
+    For a GroupID shared by several orders, ``derived_from`` lists the FASTQs
+    from every order's ``{GroupID}/raw/``. An h5 written to S3 before some of
+    those FASTQs cannot have been built from them, so for each GroupID and
+    each other order whose raw/ FASTQs are newer than the oldest h5, return one
+    warning naming the GroupID and both dates. Uses the listings' LastModified
+    (when each object was written to S3); nothing is dropped and no request
+    is made. Objects without a LastModified are skipped.
+    """
+    newest_fastq: dict[tuple[str, str], datetime] = {}
+    for order, objects in listings:
+        for obj in objects:
+            if obj.last_modified is None or not is_target_file(obj.key):
+                continue
+            parts = obj.key[len(order.prefix) :].split("/")
+            if len(parts) < 3 or parts[1] != "raw":
+                continue
+            slot = (order.cro_order, parts[0])
+            if slot not in newest_fastq or obj.last_modified > newest_fastq[slot]:
+                newest_fastq[slot] = obj.last_modified
+
+    oldest_h5: dict[tuple[str, str], datetime] = {}
+    for routed in main_files:
+        when = routed.obj.last_modified
+        if when is None:
+            continue
+        slot = (routed.group_id, routed.order.cro_order)
+        if slot not in oldest_h5 or when < oldest_h5[slot]:
+            oldest_h5[slot] = when
+
+    warnings: list[str] = []
+    for (gid, h5_order), h5_when in sorted(oldest_h5.items()):
+        for order, _objects in listings:
+            if order.cro_order == h5_order:
+                continue
+            fastq_when = newest_fastq.get((order.cro_order, gid))
+            if fastq_when is None or fastq_when <= h5_when:
+                continue
+            warnings.append(
+                f"GroupID {gid}: the h5 from {h5_order} (last modified "
+                f"{_utc(h5_when)}) is older than the FASTQs in {order.cro_order}'s "
+                f"{gid}/raw/ (newest last modified {_utc(fastq_when)}). "
+                "derived_from lists those FASTQs, but this h5 may not have been "
+                "built from them; check before submitting"
+            )
+    return warnings
 
 
 def h5_columns(

@@ -282,6 +282,14 @@ For `h5`, an order's GroupIDs are the folders directly below it that hold a `raw
 
 **`derived_from` spans every order.** A re-processed matrix for a shared GroupID is built from both runs' reads. So for each h5 in the main order's TSV, `derived_from` lists the selected FASTQs from `{GroupID}/raw/` in every order that has that GroupID folder, as one sorted list without duplicates, the same sort a single-order run uses. That holds whichever order the h5 sits in. With `ORDER_A/GRP_001/raw/RUN1_*` and `ORDER_B/GRP_001/{raw/RUN2_*, processed/…}`, the `GRP_001` row lists both the `RUN1` and `RUN2` FASTQs. h5s in a re-sequencing order's own TSV (new GroupIDs) still use only their own `raw/`. If none of the `raw/` folders has a selected FASTQ, the row gets `[]` and one warning naming them.
 
+**An h5 older than the FASTQs it lists gets a warning.** If an h5 in the main order's TSV was written to S3 before the newest FASTQ in another order's `{GroupID}/raw/`, it can't have been built from those FASTQs, yet `derived_from` lists them. The run prints one warning per GroupID and order, naming the GroupID and both dates:
+
+```
+WARNING: GroupID GRP_001: the h5 from ORDER_A (last modified 2025-03-01 12:00 UTC) is older than the FASTQs in ORDER_B's GRP_001/raw/ (newest last modified 2025-04-01 12:00 UTC). derived_from lists those FASTQs, but this h5 may not have been built from them; check before submitting
+```
+
+The dates are the listing's `LastModified`, the time each object was written to S3, not when the data was produced, so a re-upload can trip it. It is a warning only: nothing is dropped, `derived_from` is unchanged, and the exit code is unchanged, even under `--strict`. It needs no extra S3 requests.
+
 A GroupID in both the main order and a re-sequencing order must have exactly one `processed/` folder across those orders. If more than one has `{GroupID}/processed/` (whether or not it holds `--target-filename`), the run stops with exit 1 before any per-file request, writes no output, and prints each such GroupID with its `processed/` folders:
 
 ```
@@ -321,6 +329,7 @@ For each order, the run prints how many files it matched and where they went, as
 
 - A re-sequencing order that matched no files (exit 1 under `--strict`).
 - A re-sequencing order whose GroupIDs are all new, which often means the wrong order was passed.
+- `h5`: an h5 in the main order's TSV that is older than another order's FASTQs for its GroupID. See **`derived_from` spans every order** above.
 - A new GroupID that differs from a main one only by `-`/`_` or case. It is still treated as new, so with `--resequencing-contains-new false` it is left out.
 - The **Files outside `raw/`** block, grouped by order, without the `--no-require-raw` suggestion.
 

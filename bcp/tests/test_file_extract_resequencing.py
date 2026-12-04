@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -503,8 +504,14 @@ def _h5(order: str, group: str, sample: str = "S1") -> str:
     )
 
 
-def _run_h5(keys: list[str], argv: list[str], tmp_path: Path) -> int:
-    with patch("file_extract.cli.boto3.client", return_value=_client(keys)):
+def _run_h5(
+    keys: list[str],
+    argv: list[str],
+    tmp_path: Path,
+    *,
+    client: MockS3Client | None = None,
+) -> int:
+    with patch("file_extract.cli.boto3.client", return_value=client or _client(keys)):
         return main(
             [
                 "h5",
@@ -786,3 +793,82 @@ def test_derived_from_cells_combines_raw_prefixes_and_warns_once_if_empty() -> N
     assert json.loads(cells[h5_empty]) == []
     assert len(summary.warnings) == 1
     assert "GRP_009/raw/" in summary.warnings[0]
+
+
+# --- h5 older than another order's FASTQs ------------------------------------
+
+
+def _at(day: str) -> datetime:
+    return datetime.fromisoformat(f"{day}T12:00:00").replace(tzinfo=timezone.utc)
+
+
+def _dated_client(dates: dict[str, str]) -> MockS3Client:
+    client = _client(list(dates))
+    client._last_modified = {k: _at(d) for k, d in dates.items()}
+    return client
+
+
+def test_h5_older_than_reseq_fastqs_warns_and_keeps_the_row(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The h5 in the main order predates ORDER_B's re-sequenced reads.
+    dates = {
+        _h5("ORDER_A", "GRP_001"): "2025-03-01",
+        f"{PROJ}ORDER_A/GRP_001/raw/RUN1_R1_001.fastq.gz": "2025-02-01",
+        f"{PROJ}ORDER_B/GRP_001/raw/RUN2_R1_001.fastq.gz": "2025-04-01",
+        # An h5 for a new GroupID, so ORDER_B is not an empty order and
+        # --strict tests this warning alone.
+        _h5("ORDER_B", "GRP_003"): "2025-04-02",
+    }
+    client = _dated_client(dates)
+    code = _run_h5(
+        list(dates), [*_reseq("ORDER_B"), "--strict"], tmp_path, client=client
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert (
+        "WARNING: GroupID GRP_001: the h5 from ORDER_A (last modified "
+        "2025-03-01 12:00 UTC) is older than the FASTQs in ORDER_B's "
+        "GRP_001/raw/ (newest last modified 2025-04-01 12:00 UTC)"
+    ) in out
+    # Nothing is dropped: derived_from still lists both runs.
+    row = _h5_rows(tmp_path / "ORDER_A_h5_info.tsv")[
+        f"s3://{BUCKET}/{_h5('ORDER_A', 'GRP_001')}"
+    ]
+    assert json.loads(row["derived_from"]) == [
+        "example-lab:RUN1_R1_001.fastq.gz",
+        "example-lab:RUN2_R1_001.fastq.gz",
+    ]
+
+
+def test_h5_newer_than_every_fastq_does_not_warn(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The usual case: ORDER_B re-processed GRP_001 after its new reads landed.
+    dates = {
+        f"{PROJ}ORDER_A/GRP_001/raw/RUN1_R1_001.fastq.gz": "2025-02-01",
+        f"{PROJ}ORDER_B/GRP_001/raw/RUN2_R1_001.fastq.gz": "2025-04-01",
+        _h5("ORDER_B", "GRP_001"): "2025-04-02",
+    }
+    client = _dated_client(dates)
+    assert _run_h5(list(dates), _reseq("ORDER_B"), tmp_path, client=client) == 0
+    assert "may not have been built from them" not in capsys.readouterr().out
+
+
+def test_h5_older_than_fastq_warnings_skip_objects_without_dates() -> None:
+    from file_extract.h5 import h5_older_than_fastq_warnings
+    from file_extract.models import ListedObject
+    from file_extract.orders import OrderPrefix, RoutedFile
+
+    a = OrderPrefix(BUCKET, f"{PROJ}ORDER_A/", "ORDER_A", is_primary=True)
+    b = OrderPrefix(BUCKET, f"{PROJ}ORDER_B/", "ORDER_B")
+    h5 = ListedObject(_h5("ORDER_A", "GRP_001"), 1, _at("2025-03-01"))
+    newer = ListedObject(
+        f"{PROJ}ORDER_B/GRP_001/raw/RUN2_R1_001.fastq.gz", 1, _at("2025-04-01")
+    )
+    undated = ListedObject(f"{PROJ}ORDER_B/GRP_001/raw/RUN2_R1_001.fastq.gz", 1)
+    main_files = [RoutedFile(a, h5, "GRP_001")]
+    assert len(h5_older_than_fastq_warnings(main_files, [(a, [h5]), (b, [newer])])) == 1
+    assert h5_older_than_fastq_warnings(main_files, [(a, [h5]), (b, [undated])]) == []
+    undated_h5 = [RoutedFile(a, ListedObject(h5.key, 1), "GRP_001")]
+    assert h5_older_than_fastq_warnings(undated_h5, [(a, [h5]), (b, [newer])]) == []

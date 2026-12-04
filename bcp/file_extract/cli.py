@@ -30,6 +30,7 @@ from .fastq import (
 from .h5 import (
     default_h5_output_name,
     extract_h5,
+    h5_older_than_fastq_warnings,
     h5_worker_ceiling,
     select_h5_targets,
 )
@@ -737,6 +738,11 @@ def _run_h5_orders(args: argparse.Namespace) -> int:
     )
     _print_routing(routing)
     _print_warnings(routing.warnings)
+    # A warning only: the operator decides. Nothing is dropped, and the exit
+    # code is unchanged, even under --strict.
+    _print_warnings(
+        h5_older_than_fastq_warnings(routing.output_sets[0].files, everything)
+    )
 
     sets = [s for s in routing.output_sets if s.files]
     total = sum(len(s.files) for s in sets)
