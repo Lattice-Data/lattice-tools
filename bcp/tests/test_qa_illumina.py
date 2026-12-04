@@ -1245,7 +1245,7 @@ class TestReadLengthColumns:
 
 
 class TestSplitMissingRawFiles:
-    def test_sequence_files_and_logs_are_separated(self):
+    def test_sequence_unmatched_and_logs_are_separated(self):
         raw_lost = [
             {
                 "path": "p/G1/raw/439047-G1_GEX-Z0273-BC01",
@@ -1253,16 +1253,50 @@ class TestSplitMissingRawFiles:
                 "_S1_L001_R2_001.fastq.gz-metadata.json": "p/G1/raw/x_R2_001.fastq.gz-metadata.json",
                 "_trimmer-stats.csv": "p/G1/raw/x_trimmer-stats.csv",
                 "_unmatched.cram": "p/G1/raw/x_unmatched.cram",
+                "_unmatched.cram-metadata.json": "p/G1/raw/x_unmatched.cram-metadata.json",
+                "_unmatched.csv": "p/G1/raw/x_unmatched.csv",
+                "_unmatched.json": "p/G1/raw/x_unmatched.json",
             },
             {"path": f"{RAW}/{FC}", "_Logs.zip": f"{RAW}/{FC}_Logs.zip"},
         ]
-        sequence, logs = split_missing_raw_files(raw_lost)
-        assert sequence == ["p/G1/raw/x_R2_001.fastq.gz", "p/G1/raw/x_unmatched.cram"]
+        sequence, unmatched, logs = split_missing_raw_files(raw_lost)
+        assert sequence == ["p/G1/raw/x_R2_001.fastq.gz"]
+        assert unmatched == [
+            "p/G1/raw/x_unmatched.cram",
+            "p/G1/raw/x_unmatched.cram-metadata.json",
+            "p/G1/raw/x_unmatched.csv",
+            "p/G1/raw/x_unmatched.json",
+        ]
         assert logs == [
             "p/G1/raw/x_R2_001.fastq.gz-metadata.json",
             "p/G1/raw/x_trimmer-stats.csv",
             f"{RAW}/{FC}_Logs.zip",
         ]
 
+    def test_only_unmatched_missing_leaves_sequence_empty(self):
+        raw_lost = [
+            {
+                "path": "p/G1/raw/x",
+                "_unmatched.cram": "p/G1/raw/x_unmatched.cram",
+                "-unmatched.cram-metadata.json": "p/G1/raw/x-unmatched.cram-metadata.json",
+                "-unmatched.json": "p/G1/raw/x-unmatched.json",
+            }
+        ]
+        assert split_missing_raw_files(raw_lost) == (
+            [],
+            [
+                "p/G1/raw/x_unmatched.cram",
+                "p/G1/raw/x-unmatched.cram-metadata.json",
+                "p/G1/raw/x-unmatched.json",
+            ],
+            [],
+        )
+
+    def test_unmatched_token_mid_name_is_not_unmatched(self):
+        """Only a name ending in the unmatched suffix counts."""
+        path = "p/G1/raw/Pool_unmatched.csv_S1_L001_R1_001.fastq.gz"
+        raw_lost = [{"path": "p/G1/raw/x", "_R1_001.fastq.gz": path}]
+        assert split_missing_raw_files(raw_lost) == ([path], [], [])
+
     def test_nothing_missing(self):
-        assert split_missing_raw_files([]) == ([], [])
+        assert split_missing_raw_files([]) == ([], [], [])
