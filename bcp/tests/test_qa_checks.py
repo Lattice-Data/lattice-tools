@@ -1386,10 +1386,10 @@ class TestValidateProcessedGroup:
     @staticmethod
     def _antibody_group(software, sub, extra_per_sample=()):
         """Complete nonflex Antibody delivery for one synthetic sample."""
-        from qa_constants import cellranger_expected
+        from qa_constants import CELLRANGER_FLAT_LAYOUT, cellranger_expected
 
         exp = cellranger_expected[software]["nonflex"]
-        flat = software != "cellranger-9.0.1"
+        flat = software in CELLRANGER_FLAT_LAYOUT
         outs = list(exp["outs"])
         outs.append(
             "feature_reference.csv" if flat else "multi/count/feature_reference.csv"
