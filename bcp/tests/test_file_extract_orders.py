@@ -377,6 +377,11 @@ def test_scan_order_folders_counts_raw_only_groups() -> None:
         "GRP_002/processed/outs/m.h5",
         "md5.txt",
         "raw/stray.fastq.gz",
+        # Run reports, not a GroupID: no raw/ or processed/ below it.
+        "STARSolo/report/summary.html",
+        "STARSolo/GRP_001/Solo.out/Gene/filtered/matrix.mtx.gz",
+        # A GroupID-like folder with neither raw/ nor processed/ is left out too.
+        "GRP_003/qc/fastqc.html",
     )
     assert folders.group_ids == {"GRP_001", "GRP_002"}
     assert folders.processed == {"GRP_002"}

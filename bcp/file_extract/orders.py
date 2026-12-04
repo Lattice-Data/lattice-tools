@@ -35,6 +35,10 @@ from .s3_utils import parse_s3_uri, s3_uri_for
 # one means the prefix given was not the order folder itself.
 STRUCTURAL_FOLDERS = frozenset({"raw", "processed", "per_sample_outs"})
 
+# A GroupID folder holds at least one of these; any other top-level folder
+# (run reports, QC) is not a GroupID.
+GROUP_DATA_FOLDERS = frozenset({"raw", "processed"})
+
 # How many offending paths an error names before summarising the rest.
 MAX_REPORTED_PATHS = 5
 
@@ -318,19 +322,22 @@ class OrderFolders:
 def scan_order_folders(
     order: OrderPrefix, objects: Sequence[ListedObject]
 ) -> OrderFolders:
-    """GroupIDs from every key in an order, whatever the folder holds.
+    """GroupIDs from every key in an order: folders holding raw/ or processed/.
 
     A GroupID with only ``raw/`` still counts, so a GroupID the main order
-    holds only as raw data is still the main order's.
+    holds only as raw data is still the main order's. A top-level folder with
+    neither, such as a ``STARSolo/`` folder of run reports, is not a GroupID.
     """
     group_ids: set[str] = set()
     processed: set[str] = set()
     for obj in objects:
         parts = obj.key[len(order.prefix) :].split("/")
-        if len(parts) < 2 or not parts[0] or parts[0] in STRUCTURAL_FOLDERS:
+        if len(parts) < 3 or not parts[0] or parts[0] in STRUCTURAL_FOLDERS:
+            continue
+        if parts[1] not in GROUP_DATA_FOLDERS:
             continue
         group_ids.add(parts[0])
-        if len(parts) >= 3 and parts[1] == "processed":
+        if parts[1] == "processed":
             processed.add(parts[0])
     return OrderFolders(order, frozenset(group_ids), frozenset(processed))
 

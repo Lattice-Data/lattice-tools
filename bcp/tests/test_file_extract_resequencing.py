@@ -610,6 +610,24 @@ def test_h5_main_order_h5_lists_reseq_raw_fastqs_too(tmp_path: Path) -> None:
     ]
 
 
+def test_h5_report_folder_is_not_a_main_group_id(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ORDER_A's STARSolo/ holds run reports only, so it is not a GroupID, and
+    # an h5 under ORDER_B/STARSolo/processed/ is new to the main order.
+    keys = [
+        _h5("ORDER_A", "GRP_001"),
+        f"{PROJ}ORDER_A/STARSolo/report/summary.html",
+        _h5("ORDER_B", "STARSolo"),
+    ]
+    assert _run_h5(keys, _reseq("ORDER_B", contains_new="false"), tmp_path) == 0
+    rows = _h5_rows(tmp_path / "ORDER_A_h5_info.tsv")
+    assert list(rows) == [f"s3://{BUCKET}/{_h5('ORDER_A', 'GRP_001')}"]
+    out = capsys.readouterr().out
+    assert "1 file(s); 1 GroupID(s)" in out
+    assert "Left out 1 file(s)" in out
+
+
 def test_h5_single_order_has_no_source_order_column(tmp_path: Path) -> None:
     assert _run_h5([_h5("ORDER_A", "GRP_001")], [], tmp_path) == 0
     header = _rows(tmp_path / "ORDER_A_h5_info.tsv")[0]
