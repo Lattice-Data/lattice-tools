@@ -463,11 +463,11 @@ def resolve_h5s(
     An order has an h5 for a GroupID only if ``listings`` holds one; a
     ``processed/`` folder without one never wins. In order:
 
-    1. A main order with h5s but no ``raw/`` folder at all stops the run
-       (OrderError): every one of its h5s would be skipped.
-    2. The main order's GroupIDs are its ``raw/`` folders, plus each GroupID
+    1. The main order's GroupIDs are its ``raw/`` folders, plus each GroupID
        whose h5 is in the main order while its ``raw/`` is only in a
        re-sequencing order.
+    2. A main order with h5s but no main GroupIDs at all stops the run
+       (OrderError): every one of its h5s would be skipped.
     3. Within one order, several h5s for one GroupID and sample: the newest
        ``LastModified`` is kept and the rest skipped, with an ERROR line. A
        tie or a missing date keeps them all, with a WARNING line.
@@ -489,19 +489,20 @@ def resolve_h5s(
         for order, objects in listings
     ]
 
-    if by_order[0][1] and not main.with_raw:
-        raise OrderError(
-            f"The main order {main_order.cro_order} ({main_order.uri}) has "
-            f"{len(by_order[0][1])} h5 file(s) but no {{GroupID}}/raw/ folder. "
-            "With --resequencing-orders, the main order's GroupIDs come from "
-            "its raw/ folders, so every one of its h5s would be skipped. To "
-            "extract them, run without --resequencing-orders."
-        )
-
     main_h5_groups = {gid for gid, _obj in by_order[0][1]}
     reseq_raw = set().union(*(f.with_raw for f in folders[1:]))
     adopted = (main_h5_groups - main.with_raw) & reseq_raw
     main_group_ids = frozenset(main.with_raw | adopted)
+
+    if by_order[0][1] and not main_group_ids:
+        raise OrderError(
+            f"The main order {main_order.cro_order} ({main_order.uri}) has "
+            f"{len(by_order[0][1])} h5 file(s) but no {{GroupID}}/raw/ folder, "
+            "and none of those GroupIDs has raw/ in a re-sequencing order. "
+            "With --resequencing-orders, the main order's GroupIDs come from "
+            "raw/ folders, so every one of its h5s would be skipped. To "
+            "extract them, run without --resequencing-orders."
+        )
 
     errors: list[str] = []
     warnings: list[str] = []

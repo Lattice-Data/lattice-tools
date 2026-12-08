@@ -280,7 +280,7 @@ So with `ORDER_A` holding `GRP_001` and `GRP_002`, `ORDER_B` holding `GRP_001` a
 
 For `h5`, an order's GroupIDs are the folders directly below it that hold a `raw/` or `processed/` folder. Any other top-level folder, such as a `STARSolo/` folder of run reports, is not a GroupID. An order *has an h5* for a GroupID only if its `{GroupID}/processed/` holds a file matching `--target-filename`; a `processed/` folder without one never wins. Each GroupID (and, for `cellranger multi`, each `per_sample_outs/{sample}`) gets at most one h5 across orders. These rules run in this order, before any per-file request:
 
-1. **A main order with no `raw/` stops the run.** If the main order has h5s but no `{GroupID}/raw/` folder at all, every one of its h5s would be skipped, so the run stops with exit 1 and no output. To extract them, run without `--resequencing-orders`.
+1. **A main order with no main GroupIDs stops the run.** If the main order has h5s but no `{GroupID}/raw/` folder, and no re-sequencing order has `raw/` for any of those GroupIDs either (see rule 2), every one of its h5s would be skipped, so the run stops with exit 1 and no output. To extract them, run without `--resequencing-orders`. If a re-sequencing order does have `raw/` for them, the run goes on and those GroupIDs count as the main order's.
 2. **The main order's GroupIDs are its folders with `raw/`.** A main GroupID with only `raw/` is still the main order's, so the h5 a re-sequencing order made for it goes into the main order's `<order>_h5_info.tsv`. A GroupID whose h5 is in the main order but whose `raw/` is only in a re-sequencing order also counts as the main order's, with a warning:
 
    ```

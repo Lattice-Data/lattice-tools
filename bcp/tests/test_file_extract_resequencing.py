@@ -645,8 +645,25 @@ def test_h5_main_order_without_any_raw_stops(
     assert _run_h5(keys, _reseq("ORDER_B"), tmp_path) == 1
     err = capsys.readouterr().err
     assert "has 1 h5 file(s) but no {GroupID}/raw/ folder" in err
+    assert "none of those GroupIDs has raw/" in err
     assert "run without --resequencing-orders" in err
     assert list(tmp_path.iterdir()) == []
+
+
+def test_h5_main_order_without_raw_uses_the_reseq_raw(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # F8: ORDER_A has only the h5; its reads are only in ORDER_B's raw/.
+    keys = [
+        _h5("ORDER_A", "GRP_001"),
+        f"{PROJ}ORDER_B/GRP_001/raw/RUN2_R1_001.fastq.gz",
+    ]
+    assert _run_h5(keys, [*_reseq("ORDER_B"), "--strict"], tmp_path) == 0
+    assert "so it counts as a main-order GroupID" in capsys.readouterr().out
+    row = _h5_rows(tmp_path / "ORDER_A_h5_info.tsv")[
+        f"s3://{BUCKET}/{_h5('ORDER_A', 'GRP_001')}"
+    ]
+    assert json.loads(row["derived_from"]) == ["example-lab:RUN2_R1_001.fastq.gz"]
 
 
 def test_h5_main_h5_with_raw_only_in_reseq_order_is_a_main_group(

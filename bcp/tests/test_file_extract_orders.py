@@ -458,13 +458,35 @@ def test_resolve_h5s_skips_main_h5_without_raw_anywhere() -> None:
     assert "no GRP_002/raw/ folder in any order" in result.errors[0]
 
 
-def test_resolve_h5s_main_without_any_raw_stops() -> None:
+def test_resolve_h5s_main_without_any_main_group_stops() -> None:
+    # No raw/ in the main order, and no order has raw/ for its h5's GroupID.
     with pytest.raises(OrderError) as exc:
         _resolve(
             (A, "GRP_001/processed/m.h5"),
-            (B, "GRP_001/raw/y.fastq.gz", "GRP_001/processed/m.h5"),
+            (B, "GRP_002/raw/y.fastq.gz", "GRP_002/processed/m.h5"),
         )
+    assert "none of those GroupIDs has raw/ in a re-sequencing order" in str(exc.value)
     assert "run without --resequencing-orders" in str(exc.value)
+
+
+def test_resolve_h5s_main_without_raw_adopts_reseq_raw() -> None:
+    # F8: the main order has no raw/, but ORDER_B has GRP_001/raw/, so GRP_001
+    # is a main GroupID and the run goes on.
+    only_raw = _resolve(
+        (A, "GRP_001/processed/m.h5"),
+        (B, "GRP_001/raw/y.fastq.gz"),
+    )
+    assert only_raw.main_group_ids == {"GRP_001"}
+    assert _kept(only_raw, 0) == ["proj/ORDER_A/GRP_001/processed/m.h5"]
+    assert only_raw.skipped == 0
+    # ORDER_B also re-processed it: its h5 wins over the main order's.
+    both = _resolve(
+        (A, "GRP_001/processed/m.h5"),
+        (B, "GRP_001/raw/y.fastq.gz", "GRP_001/processed/m.h5"),
+    )
+    assert _kept(both, 0) == []
+    assert _kept(both, 1) == ["proj/ORDER_B/GRP_001/processed/m.h5"]
+    assert both.skipped == 1
 
 
 def test_resolve_h5s_reseq_h5_wins_over_main() -> None:
