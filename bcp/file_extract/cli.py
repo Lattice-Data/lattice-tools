@@ -751,7 +751,10 @@ def _run_h5_orders(args: argparse.Namespace) -> int:
     # re-sequencing order's over the main's, and stop if two re-sequencing
     # orders have one. Skips are ERROR lines and fail --strict.
     resolution = resolve_h5s(
-        listings, folders, include_new=args.resequencing_contains_new
+        listings,
+        folders,
+        include_new=args.resequencing_contains_new,
+        target_filename=args.target_filename,
     )
     main_group_ids = resolution.main_group_ids
     _print_errors(resolution.errors)

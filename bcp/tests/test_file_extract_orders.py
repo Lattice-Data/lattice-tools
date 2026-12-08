@@ -515,7 +515,38 @@ def test_resolve_h5s_reseq_processed_without_an_h5_keeps_main() -> None:
     assert result.skipped == 0
     assert result.errors == [
         "GroupID GRP_001: re-sequencing order ORDER_B has GRP_001/processed/ "
-        "but no matching h5 in it, so it is not used; keeping ORDER_A's h5"
+        "but no matching h5 in it (no .h5 files there), so it is not used; "
+        "keeping ORDER_A's h5"
+    ]
+
+
+def test_resolve_h5s_unused_processed_names_its_h5_files() -> None:
+    # A cellranger count run read with the multi target: the ERROR names the
+    # file looked for and the h5s that are there.
+    folders = [
+        _folders(A, "GRP_001/raw/x.fastq.gz"),
+        _folders(B, "GRP_001/processed/outs/filtered_feature_bc_matrix.h5"),
+        _folders(
+            C,
+            "GRP_001/processed/outs/raw_feature_bc_matrix.h5",
+            "GRP_001/processed/outs/molecule_info.h5",
+        ),
+    ]
+    result = resolve_h5s(
+        [(A, []), (B, []), (C, [])],
+        folders,
+        include_new=False,
+        target_filename="sample_filtered_feature_bc_matrix.h5",
+    )
+    assert result.errors == [
+        "GroupID GRP_001: re-sequencing order ORDER_B has GRP_001/processed/ "
+        "but no sample_filtered_feature_bc_matrix.h5 in it (h5 files there: "
+        "filtered_feature_bc_matrix.h5; check --target-filename), so it is not "
+        "used; no order has a matching h5 for it",
+        "GroupID GRP_001: re-sequencing order ORDER_C has GRP_001/processed/ "
+        "but no sample_filtered_feature_bc_matrix.h5 in it (h5 files there: "
+        "molecule_info.h5, raw_feature_bc_matrix.h5; check --target-filename), "
+        "so it is not used; no order has a matching h5 for it",
     ]
 
 
@@ -543,7 +574,8 @@ def test_resolve_h5s_two_reseq_processed_one_h5_keeps_it() -> None:
     assert result.skipped == 0
     assert result.errors == [
         "GroupID GRP_001: re-sequencing order ORDER_C has GRP_001/processed/ "
-        "but no matching h5 in it, so it is not used; keeping ORDER_B's h5"
+        "but no matching h5 in it (no .h5 files there), so it is not used; "
+        "keeping ORDER_B's h5"
     ]
 
 

@@ -300,14 +300,14 @@ For `h5`, an order's GroupIDs are the folders directly below it that hold a `raw
 | Only the main order has an h5 | Kept |
 | The main order and one re-sequencing order have an h5 | ERROR; the re-sequencing order's is kept, the main order's skipped |
 | A main-order h5 whose GroupID has no `raw/` in any order | ERROR; skipped |
-| An order has `{GroupID}/processed/` but no matching h5, while another order also has `processed/` for it | ERROR naming that folder; nothing is skipped, the other order's h5 is kept |
+| An order has `{GroupID}/processed/` but no matching h5, while another order also has `processed/` for it | ERROR naming that folder, the `--target-filename` looked for and the `.h5` files that are there (often a sign that `--target-filename` is wrong); nothing is skipped, the other order's h5 is kept |
 | Two or more re-sequencing orders have an h5 | The run stops with exit 1 and no output, naming each `processed/` folder |
 | A GroupID new to the main order, in two or more re-sequencing orders | With `--resequencing-contains-new true`, the same rules as above. With `false` it is left out, so it is not checked |
 
 ```
 ERROR: GroupID GRP_001: both the main order ORDER_A and re-sequencing order ORDER_B have an h5 for GRP_001; keeping ORDER_B's (the re-sequencing order wins) and skipping the main order's (1 h5 file(s), not in any output)
 ERROR: GroupID GRP_002: the main order ORDER_A has 1 h5 file(s) under GRP_002/processed/ but no GRP_002/raw/ folder in any order, so it is not a main-order GroupID; skipped, not in any output
-ERROR: GroupID GRP_004: re-sequencing order ORDER_B has GRP_004/processed/ but no matching h5 in it, so it is not used; keeping ORDER_A's h5
+ERROR: GroupID GRP_004: re-sequencing order ORDER_B has GRP_004/processed/ but no sample_filtered_feature_bc_matrix.h5 in it (h5 files there: filtered_feature_bc_matrix.h5; check --target-filename), so it is not used; keeping ORDER_A's h5
 ```
 
 The run goes on after ERROR lines and writes its outputs. The run summary adds `Skipped N h5 file(s); see the ERROR lines above`. **Any skipped h5 makes `--strict` exit 1**, so automation notices even if no one reads the log. An ERROR line that skips nothing (a `processed/` folder with no matching h5) does not change the exit code. To find folders, `h5` lists every key in each order, not only the h5s.

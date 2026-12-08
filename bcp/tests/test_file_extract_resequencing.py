@@ -607,14 +607,15 @@ def test_h5_reseq_processed_without_the_target_keeps_main(
         _h5("ORDER_A", "GRP_001"),
         f"{PROJ}ORDER_A/GRP_001/raw/RUN1_R1_001.fastq.gz",
         f"{PROJ}ORDER_B/GRP_001/raw/RUN2_R1_001.fastq.gz",
-        f"{PROJ}ORDER_B/GRP_001/processed/web_summary.html",
+        f"{PROJ}ORDER_B/GRP_001/processed/outs/filtered_feature_bc_matrix.h5",
     ]
     assert _run_h5(keys, [*_reseq("ORDER_B"), "--strict"], tmp_path) == 0
     out = capsys.readouterr().out
     assert (
         "ERROR: GroupID GRP_001: re-sequencing order ORDER_B has "
-        "GRP_001/processed/ but no matching h5 in it, so it is not used; "
-        "keeping ORDER_A's h5"
+        f"GRP_001/processed/ but no {H5} in it (h5 files there: "
+        "filtered_feature_bc_matrix.h5; check --target-filename), so it is not "
+        "used; keeping ORDER_A's h5"
     ) in out
     assert "Skipped" not in out
     assert list(_h5_rows(tmp_path / "ORDER_A_h5_info.tsv")) == [

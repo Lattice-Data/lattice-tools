@@ -329,6 +329,10 @@ class OrderFolders:
     processed: frozenset[str]
     with_fastqs: frozenset[str] = frozenset()
     with_raw: frozenset[str] = frozenset()
+    # The .h5 basenames under each GroupID's processed/, for error messages.
+    h5_names: Mapping[str, frozenset[str]] = field(
+        default_factory=dict, compare=False, hash=False
+    )
 
 
 def scan_order_folders(
@@ -347,6 +351,7 @@ def scan_order_folders(
     processed: set[str] = set()
     with_fastqs: set[str] = set()
     with_raw: set[str] = set()
+    h5_names: dict[str, set[str]] = {}
     for obj in objects:
         parts = obj.key[len(order.prefix) :].split("/")
         if len(parts) < 3 or not parts[0] or parts[0] in STRUCTURAL_FOLDERS:
@@ -356,6 +361,8 @@ def scan_order_folders(
         group_ids.add(parts[0])
         if parts[1] == "processed":
             processed.add(parts[0])
+            if parts[-1].lower().endswith(".h5"):
+                h5_names.setdefault(parts[0], set()).add(parts[-1])
             continue
         with_raw.add(parts[0])
         if is_fastq is not None and is_fastq(obj.key):
@@ -366,6 +373,7 @@ def scan_order_folders(
         frozenset(processed),
         frozenset(with_fastqs),
         frozenset(with_raw),
+        {gid: frozenset(names) for gid, names in h5_names.items()},
     )
 
 
@@ -398,6 +406,12 @@ class H5Resolution:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     skipped: int = 0
+
+
+def _names_block(names: Sequence[str]) -> str:
+    shown = ", ".join(names[:MAX_REPORTED_PATHS])
+    more = len(names) - MAX_REPORTED_PATHS
+    return shown + (f" and {more} more" if more > 0 else "")
 
 
 def _role(order: OrderPrefix) -> str:
@@ -456,6 +470,7 @@ def resolve_h5s(
     folders: Sequence[OrderFolders],
     *,
     include_new: bool,
+    target_filename: str | None = None,
 ) -> H5Resolution:
     """Apply the one-h5-per-GroupID rules across the main and re-sequencing orders.
 
@@ -478,10 +493,12 @@ def resolve_h5s(
        before any file is read. GroupIDs new to the main order are checked
        only when ``include_new`` is true, since otherwise they are left out.
 
-    Skipped h5s are in no output.
+    Skipped h5s are in no output. ``target_filename`` is only used to name
+    the file looked for in ERROR lines.
     """
     if not folders or not folders[0].order.is_primary:
         raise ValueError("resolve_h5s() needs the main order first")
+    wanted = target_filename or "matching h5"
     main = folders[0]
     main_order = listings[0][0]
     by_order = [
@@ -563,9 +580,15 @@ def resolve_h5s(
         )
         for f, groups in in_pool:
             if gid in f.processed and gid not in groups:
+                names = sorted(f.h5_names.get(gid, ()))
+                found = (
+                    f"h5 files there: {_names_block(names)}; check --target-filename"
+                    if names
+                    else "no .h5 files there"
+                )
                 unused.append(
                     f"GroupID {gid}: {_role(f.order)} has {gid}/processed/ but "
-                    f"no matching h5 in it, so it is not used; {keeping}"
+                    f"no {wanted} in it ({found}), so it is not used; {keeping}"
                 )
     if undecided:
         lines = [
