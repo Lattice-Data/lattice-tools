@@ -170,7 +170,7 @@ python -m file_extract h5 s3://example-bucket/proj/AN00000001/cohort1_batch1_1 -
 | `--retries` | Attempts per transient S3 error, the first included; at least 1 (default: 5) |
 | `--resequencing-orders` | Re-sequencing order folders, space- and/or comma-separated. See **Re-sequencing orders** below |
 | `--resequencing-contains-new` | `true` or `false` (default `false`), only with `--resequencing-orders`: whether GroupIDs new to the main order get their own outputs (`true`) or are left out (`false`). See **Re-sequencing orders** below |
-| `--strict` | Exit 1 if any per-file enrichment fails, the `md5sum` read included, or if a `--resequencing-orders` entry matches no files |
+| `--strict` | Exit 1 if any per-file enrichment fails, the `md5sum` read included, or, with `--resequencing-orders`, if an entry matches no files or any h5 is skipped |
 | `-v`, `--verbose` | Debug logging |
 | `-q`, `--quiet` | Disable progress bars |
 
@@ -276,25 +276,41 @@ So with `ORDER_A` holding `GRP_001` and `GRP_002`, `ORDER_B` holding `GRP_001` a
 
 `ORDER_C` gets no output set of its own because it brought no new GroupIDs. The table is for `--resequencing-contains-new true`, as in the example command. With the default `false`, the `ORDER_B` row goes too: its `GRP_003` files are left out, and only the `ORDER_A` outputs are written. `h5` works the same way, with one `<order>_h5_info.tsv` per output set.
 
-### h5: main GroupIDs come from raw/, the re-sequencing order's processed/ wins
+### h5: one h5 per GroupID across orders
 
-For `h5`, an order's GroupIDs are the folders directly below it that hold a `raw/` or `processed/` folder. Any other top-level folder, such as a `STARSolo/` folder of run reports, is not a GroupID.
+For `h5`, an order's GroupIDs are the folders directly below it that hold a `raw/` or `processed/` folder. Any other top-level folder, such as a `STARSolo/` folder of run reports, is not a GroupID. An order *has an h5* for a GroupID only if its `{GroupID}/processed/` holds a file matching `--target-filename`; a `processed/` folder without one never wins. Each GroupID (and, for `cellranger multi`, each `per_sample_outs/{sample}`) gets at most one h5 across orders. These rules run in this order, before any per-file request:
 
-**The main order's GroupIDs are its folders with `raw/`.** A main GroupID with only `raw/` (no `processed/`) is still the main order's, so the h5 a re-sequencing order made for it is written to the main order's `<order>_h5_info.tsv`. A main-order h5 under a GroupID that has no `raw/` in the main order is skipped and left out of every output, with an error:
+1. **A main order with no `raw/` stops the run.** If the main order has h5s but no `{GroupID}/raw/` folder at all, every one of its h5s would be skipped, so the run stops with exit 1 and no output. To extract them, run without `--resequencing-orders`.
+2. **The main order's GroupIDs are its folders with `raw/`.** A main GroupID with only `raw/` is still the main order's, so the h5 a re-sequencing order made for it goes into the main order's `<order>_h5_info.tsv`. A GroupID whose h5 is in the main order but whose `raw/` is only in a re-sequencing order also counts as the main order's, with a warning:
+
+   ```
+   WARNING: GroupID GRP_001 has an h5 but no GRP_001/raw/ in the main order ORDER_A; ORDER_B has GRP_001/raw/, so it counts as a main-order GroupID
+   ```
+
+3. **Within one order, the newest h5 is kept.** Several h5s for one GroupID and sample in one order (for example `processed/cellranger/Run_1/…` and `Run_2/…`): the one with the newest `LastModified` is kept and the rest are skipped. If the newest date is shared, or a date is missing, all are kept, one row each, with a warning to check which to submit.
+
+   ```
+   ERROR: GroupID GRP_001, sample S1: 2 h5 files in ORDER_A; keeping the newest (last modified 2025-04-01 12:00 UTC) and skipping 1 older one(s) (last modified 2025-03-01 12:00 UTC), not in any output
+   ```
+
+4. **Across orders, the re-sequencing order wins.**
+
+| Case | Result |
+|---|---|
+| Only the main order has an h5 | Kept |
+| The main order and one re-sequencing order have an h5 | ERROR; the re-sequencing order's is kept, the main order's skipped |
+| A main-order h5 whose GroupID has no `raw/` in any order | ERROR; skipped |
+| An order has `{GroupID}/processed/` but no matching h5, while another order also has `processed/` for it | ERROR naming that folder; nothing is skipped, the other order's h5 is kept |
+| Two or more re-sequencing orders have an h5 | The run stops with exit 1 and no output, naming each `processed/` folder |
+| A GroupID new to the main order, in two or more re-sequencing orders | With `--resequencing-contains-new true`, the same rules as above. With `false` it is left out, so it is not checked |
 
 ```
-ERROR: GroupID GRP_002: the main order ORDER_A has 1 h5 file(s) under GRP_002/processed/ but no GRP_002/raw/ folder, so it is not a main-order GroupID; skipped, not in any output
+ERROR: GroupID GRP_001: both the main order ORDER_A and re-sequencing order ORDER_B have an h5 for GRP_001; keeping ORDER_B's (the re-sequencing order wins) and skipping the main order's (1 h5 file(s), not in any output)
+ERROR: GroupID GRP_002: the main order ORDER_A has 1 h5 file(s) under GRP_002/processed/ but no GRP_002/raw/ folder in any order, so it is not a main-order GroupID; skipped, not in any output
+ERROR: GroupID GRP_004: re-sequencing order ORDER_B has GRP_004/processed/ but no matching h5 in it, so it is not used; keeping ORDER_A's h5
 ```
 
-**When both have `processed/`, the re-sequencing order wins.** If a main GroupID has `processed/` in the main order and in one re-sequencing order, the re-sequencing order's h5 is kept (it is the later processing), and the main order's h5s for that GroupID are skipped and left out of every output, with an error:
-
-```
-ERROR: GroupID GRP_001: both the main order ORDER_A and re-sequencing order ORDER_B have GRP_001/processed/; keeping ORDER_B's (the re-sequencing order wins) and skipping the main order's (1 h5 file(s), not in any output)
-```
-
-A `processed/` folder counts whether or not it holds `--target-filename`. If two or more re-sequencing orders have `processed/` for the same main GroupID, there is no rule to choose one, so the run stops with exit 1 before any per-file request, writes no output, and names each `processed/` folder.
-
-These errors are printed before any per-file request, and the run summary adds `Skipped N main-order h5 file(s); see the ERROR lines above`. The run goes on, and they do not change the exit code, even under `--strict`. GroupIDs new to the main order are not checked. To find folders, `h5` lists every key in each order, not only the h5s.
+The run goes on after ERROR lines and writes its outputs. The run summary adds `Skipped N h5 file(s); see the ERROR lines above`. **Any skipped h5 makes `--strict` exit 1**, so automation notices even if no one reads the log. An ERROR line that skips nothing (a `processed/` folder with no matching h5) does not change the exit code. To find folders, `h5` lists every key in each order, not only the h5s.
 
 **`derived_from` spans every order.** A re-processed matrix for a shared GroupID is built from both runs' reads. So for each h5 in the main order's TSV, `derived_from` lists the selected FASTQs from `{GroupID}/raw/` in every order that has that GroupID folder, as one sorted list without duplicates, the same sort a single-order run uses. That holds whichever order the h5 sits in. With `ORDER_A/GRP_001/raw/RUN1_*` and `ORDER_B/GRP_001/{raw/RUN2_*, processed/…}`, the `GRP_001` row lists both the `RUN1` and `RUN2` FASTQs. h5s in a re-sequencing order's own TSV (new GroupIDs) still use only their own `raw/`. If none of the `raw/` folders has a selected FASTQ, the row gets `[]` and one warning naming them.
 
@@ -305,18 +321,6 @@ WARNING: GroupID GRP_001: the h5 from ORDER_A (last modified 2025-03-01 12:00 UT
 ```
 
 The dates are the listing's `LastModified`, the time each object was written to S3, not when the data was produced, so a re-upload can trip it. It is a warning only: nothing is dropped, `derived_from` is unchanged, and the exit code is unchanged, even under `--strict`. It needs no extra S3 requests.
-
-A GroupID in both the main order and a re-sequencing order must have exactly one `processed/` folder across those orders. If more than one has `{GroupID}/processed/` (whether or not it holds `--target-filename`), the run stops with exit 1 before any per-file request, writes no output, and prints each such GroupID with its `processed/` folders:
-
-```
-error: 1 GroupID(s) in both the main order and a re-sequencing order have more than one processed/ folder; each such GroupID must have exactly one:
-  GroupID GRP_001:
-    s3://czi-novogene/labalpha/ORDER_A/GRP_001/processed/ (main order ORDER_A)
-    s3://czi-novogene/labalpha/ORDER_B/GRP_001/processed/ (re-sequencing order ORDER_B)
-Keep one processed/ folder per GroupID, then re-run.
-```
-
-GroupIDs new to the main order are not checked. To find folders, `h5` lists every key in each order, not only the h5s.
 
 ### Rows and columns
 
@@ -346,6 +350,7 @@ For each order, the run prints how many files it matched and where they went, as
 - A re-sequencing order that matched no files (exit 1 under `--strict`). In `h5`, a reads-only top-up is not empty: an order with no h5 that has selected FASTQs in `{GroupID}/raw/` for main GroupIDs that have a row in the main order's TSV is used through `derived_from`. Shared GroupIDs with no h5 in any order don't count, since no row lists their FASTQs. It gets no warning, does not fail `--strict`, and prints `Reads only: adds FASTQs to derived_from for N GroupID(s) shared with <main order>`.
 - A re-sequencing order whose GroupIDs are all new, which often means the wrong order was passed.
 - `h5`: an h5 in the main order's TSV that is older than another order's FASTQs for its GroupID. See **`derived_from` spans every order** above.
+- `h5`: several h5s for one GroupID and sample in one order with a shared newest `LastModified`, or a missing one (all are kept), and a GroupID that counts as the main order's through another order's `raw/`. See **h5: one h5 per GroupID across orders** above.
 - A new GroupID that differs from a main one only by `-`/`_` or case. It is still treated as new, so with `--resequencing-contains-new false` it is left out.
 - The **Files outside `raw/`** block, grouped by order, without the `--no-require-raw` suggestion.
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 
 from file_extract.models import ListedObject
@@ -15,7 +17,7 @@ from file_extract.orders import (
     group_id_for,
     order_id_from_prefix,
     parse_order_prefixes,
-    resolve_main_h5s,
+    resolve_h5s,
     route,
     scan_order_folders,
     split_order_values,
@@ -388,95 +390,241 @@ def test_scan_order_folders_counts_raw_only_groups() -> None:
     assert folders.processed == {"GRP_002"}
 
 
-def _resolve(*orders_rel):
-    """resolve_main_h5s over (order, rel keys...) tuples, main first."""
+A = OrderPrefix(BUCKET, "proj/ORDER_A/", "ORDER_A", is_primary=True)
+B = OrderPrefix(BUCKET, "proj/ORDER_B/", "ORDER_B")
+C = OrderPrefix(BUCKET, "proj/ORDER_C/", "ORDER_C")
+
+
+def _resolve(*orders_rel, include_new: bool = False, dates=None):
+    """resolve_h5s over (order, rel keys...) tuples, main first.
+
+    ``dates`` maps a full key to its LastModified.
+    """
+    dates = dates or {}
     folders = [_folders(o, *rel) for o, *rel in orders_rel]
     listings = [
-        (o, [x for x in _objects(o.prefix, *rel) if x.key.endswith(".h5")])
+        (
+            o,
+            [
+                ListedObject(x.key, 1, dates.get(x.key))
+                for x in _objects(o.prefix, *rel)
+                if x.key.endswith(".h5")
+            ],
+        )
         for o, *rel in orders_rel
     ]
-    return resolve_main_h5s(listings, folders)
+    return resolve_h5s(listings, folders, include_new=include_new)
 
 
-def test_resolve_main_h5s_keeps_one_processed_per_shared_group() -> None:
-    a = OrderPrefix(BUCKET, "proj/ORDER_A/", "ORDER_A", is_primary=True)
-    b = OrderPrefix(BUCKET, "proj/ORDER_B/", "ORDER_B")
-    c = OrderPrefix(BUCKET, "proj/ORDER_C/", "ORDER_C")
+def _kept(result, index: int) -> list[str]:
+    return [o.key for o in result.listings[index][1]]
+
+
+def test_resolve_h5s_leaves_unshared_groups_alone() -> None:
     result = _resolve(
         (
-            a,
+            A,
             "GRP_001/raw/x.fastq.gz",
             "GRP_002/raw/y.fastq.gz",
             "GRP_002/processed/m.h5",
         ),
-        (b, "GRP_001/processed/m.h5", "GRP_003/processed/m.h5"),
-        # GRP_003 is not the main order's, so two processed/ is not checked.
-        (c, "GRP_002/raw/z.fastq.gz", "GRP_003/processed/m.h5"),
+        (B, "GRP_001/processed/m.h5", "GRP_003/processed/m.h5"),
+        # GRP_003 is new to the main order; with include_new false it is left
+        # out, so its h5 in two re-sequencing orders is not checked.
+        (C, "GRP_002/raw/z.fastq.gz", "GRP_003/processed/m.h5"),
     )
     assert result.errors == []
     assert result.skipped == 0
-    assert [o.key for o in result.listings[0][1]] == [
-        "proj/ORDER_A/GRP_002/processed/m.h5"
-    ]
+    assert _kept(result, 0) == ["proj/ORDER_A/GRP_002/processed/m.h5"]
+    assert result.main_group_ids == {"GRP_001", "GRP_002"}
 
 
-def test_resolve_main_h5s_skips_main_h5_without_raw() -> None:
-    a = OrderPrefix(BUCKET, "proj/ORDER_A/", "ORDER_A", is_primary=True)
-    b = OrderPrefix(BUCKET, "proj/ORDER_B/", "ORDER_B")
+def test_resolve_h5s_skips_main_h5_without_raw_anywhere() -> None:
     result = _resolve(
         (
-            a,
+            A,
             "GRP_001/raw/x.fastq.gz",
             "GRP_001/processed/m.h5",
             "GRP_002/processed/m.h5",
         ),
-        (b, "GRP_003/processed/m.h5"),
+        (B, "GRP_003/processed/m.h5"),
     )
-    assert [o.key for o in result.listings[0][1]] == [
-        "proj/ORDER_A/GRP_001/processed/m.h5"
-    ]
+    assert _kept(result, 0) == ["proj/ORDER_A/GRP_001/processed/m.h5"]
     assert result.skipped == 1
     assert len(result.errors) == 1
     assert result.errors[0].startswith(
         "GroupID GRP_002: the main order ORDER_A has 1 h5"
     )
-    assert "no GRP_002/raw/ folder" in result.errors[0]
+    assert "no GRP_002/raw/ folder in any order" in result.errors[0]
 
 
-def test_resolve_main_h5s_reseq_processed_wins_over_main() -> None:
-    a = OrderPrefix(BUCKET, "proj/ORDER_A/", "ORDER_A", is_primary=True)
-    b = OrderPrefix(BUCKET, "proj/ORDER_B/", "ORDER_B")
+def test_resolve_h5s_main_without_any_raw_stops() -> None:
+    with pytest.raises(OrderError) as exc:
+        _resolve(
+            (A, "GRP_001/processed/m.h5"),
+            (B, "GRP_001/raw/y.fastq.gz", "GRP_001/processed/m.h5"),
+        )
+    assert "run without --resequencing-orders" in str(exc.value)
+
+
+def test_resolve_h5s_reseq_h5_wins_over_main() -> None:
     result = _resolve(
-        (a, "GRP_001/raw/x.fastq.gz", "GRP_001/processed/m.h5"),
-        (b, "GRP_001/raw/y.fastq.gz", "GRP_001/processed/m.h5"),
+        (A, "GRP_001/raw/x.fastq.gz", "GRP_001/processed/m.h5"),
+        (B, "GRP_001/raw/y.fastq.gz", "GRP_001/processed/m.h5"),
     )
-    assert result.listings[0][1] == []
-    assert [o.key for o in result.listings[1][1]] == [
-        "proj/ORDER_B/GRP_001/processed/m.h5"
-    ]
+    assert _kept(result, 0) == []
+    assert _kept(result, 1) == ["proj/ORDER_B/GRP_001/processed/m.h5"]
     assert result.skipped == 1
     assert result.errors == [
         "GroupID GRP_001: both the main order ORDER_A and re-sequencing order "
-        "ORDER_B have GRP_001/processed/; keeping ORDER_B's (the re-sequencing "
-        "order wins) and skipping the main order's (1 h5 file(s), not in any output)"
+        "ORDER_B have an h5 for GRP_001; keeping ORDER_B's (the re-sequencing "
+        "order wins) and skipping the main order's (1 h5 file(s), not in any "
+        "output)"
     ]
 
 
-def test_resolve_main_h5s_stops_when_two_reseq_orders_processed() -> None:
-    a = OrderPrefix(BUCKET, "proj/ORDER_A/", "ORDER_A", is_primary=True)
-    b = OrderPrefix(BUCKET, "proj/ORDER_B/", "ORDER_B")
-    c = OrderPrefix(BUCKET, "proj/ORDER_C/", "ORDER_C")
+def test_resolve_h5s_reseq_processed_without_an_h5_keeps_main() -> None:
+    # ORDER_B has GRP_001/processed/ but only a web summary: the main h5 stays.
+    result = _resolve(
+        (A, "GRP_001/raw/x.fastq.gz", "GRP_001/processed/m.h5"),
+        (B, "GRP_001/raw/y.fastq.gz", "GRP_001/processed/web_summary.html"),
+    )
+    assert _kept(result, 0) == ["proj/ORDER_A/GRP_001/processed/m.h5"]
+    assert result.skipped == 0
+    assert result.errors == [
+        "GroupID GRP_001: re-sequencing order ORDER_B has GRP_001/processed/ "
+        "but no matching h5 in it, so it is not used; keeping ORDER_A's h5"
+    ]
+
+
+def test_resolve_h5s_two_reseq_h5s_stop() -> None:
     with pytest.raises(OrderError) as exc:
         _resolve(
-            (a, "GRP_001/raw/x.fastq.gz", "GRP_001/processed/m.h5"),
-            (b, "GRP_001/processed/m.h5"),
-            (c, "GRP_001/processed/m.h5"),
+            (A, "GRP_001/raw/x.fastq.gz", "GRP_001/processed/m.h5"),
+            (B, "GRP_001/processed/m.h5"),
+            (C, "GRP_001/processed/m.h5"),
         )
     message = str(exc.value)
     assert message.startswith("1 GroupID(s)")
     assert f"s3://{BUCKET}/proj/ORDER_B/GRP_001/processed/" in message
     assert f"s3://{BUCKET}/proj/ORDER_C/GRP_001/processed/" in message
     assert f"s3://{BUCKET}/proj/ORDER_A/GRP_001/processed/" not in message
+
+
+def test_resolve_h5s_two_reseq_processed_one_h5_keeps_it() -> None:
+    result = _resolve(
+        (A, "GRP_001/raw/x.fastq.gz"),
+        (B, "GRP_001/processed/m.h5"),
+        (C, "GRP_001/processed/web_summary.html"),
+    )
+    assert _kept(result, 1) == ["proj/ORDER_B/GRP_001/processed/m.h5"]
+    assert result.skipped == 0
+    assert result.errors == [
+        "GroupID GRP_001: re-sequencing order ORDER_C has GRP_001/processed/ "
+        "but no matching h5 in it, so it is not used; keeping ORDER_B's h5"
+    ]
+
+
+@pytest.mark.parametrize("include_new", [True, False])
+def test_resolve_h5s_new_group_in_two_reseq_orders(include_new: bool) -> None:
+    orders = (
+        (A, "GRP_001/raw/x.fastq.gz", "GRP_001/processed/m.h5"),
+        (B, "GRP_009/raw/y.fastq.gz", "GRP_009/processed/m.h5"),
+        (C, "GRP_009/raw/z.fastq.gz", "GRP_009/processed/m.h5"),
+    )
+    if include_new:
+        with pytest.raises(OrderError, match="GroupID GRP_009:"):
+            _resolve(*orders, include_new=True)
+    else:
+        result = _resolve(*orders, include_new=False)
+        assert result.errors == []
+        assert result.skipped == 0
+
+
+def test_resolve_h5s_new_group_two_processed_one_h5_keeps_it() -> None:
+    result = _resolve(
+        (A, "GRP_001/raw/x.fastq.gz", "GRP_001/processed/m.h5"),
+        (B, "GRP_009/processed/m.h5"),
+        (C, "GRP_009/processed/web_summary.html"),
+        include_new=True,
+    )
+    assert _kept(result, 1) == ["proj/ORDER_B/GRP_009/processed/m.h5"]
+    assert len(result.errors) == 1
+    assert "ORDER_C has GRP_009/processed/" in result.errors[0]
+
+
+def test_resolve_h5s_main_h5_with_reseq_raw_is_a_main_group() -> None:
+    # Option A: GRP_001's h5 is in the main order, its raw/ only in ORDER_B.
+    result = _resolve(
+        (A, "GRP_002/raw/x.fastq.gz", "GRP_001/processed/m.h5"),
+        (B, "GRP_001/raw/y.fastq.gz", "GRP_001/processed/m.h5"),
+    )
+    assert "GRP_001" in result.main_group_ids
+    assert _kept(result, 0) == []
+    assert _kept(result, 1) == ["proj/ORDER_B/GRP_001/processed/m.h5"]
+    assert result.skipped == 1
+    assert "keeping ORDER_B's (the re-sequencing order wins)" in result.errors[0]
+    assert result.warnings == [
+        "GroupID GRP_001 has an h5 but no GRP_001/raw/ in the main order "
+        "ORDER_A; ORDER_B has GRP_001/raw/, so it counts as a main-order GroupID"
+    ]
+
+
+def test_resolve_h5s_main_h5_with_reseq_raw_only_is_kept() -> None:
+    result = _resolve(
+        (A, "GRP_002/raw/x.fastq.gz", "GRP_001/processed/m.h5"),
+        (B, "GRP_001/raw/y.fastq.gz"),
+    )
+    assert _kept(result, 0) == ["proj/ORDER_A/GRP_001/processed/m.h5"]
+    assert result.skipped == 0
+    assert result.errors == []
+
+
+_OLD = datetime(2025, 3, 1, 12, tzinfo=timezone.utc)
+_NEW = datetime(2025, 4, 1, 12, tzinfo=timezone.utc)
+_RUN1 = "GRP_001/processed/Run_1/outs/per_sample_outs/S1/m.h5"
+_RUN2 = "GRP_001/processed/Run_2/outs/per_sample_outs/S1/m.h5"
+
+
+def test_resolve_h5s_keeps_the_newest_h5_within_an_order() -> None:
+    result = _resolve(
+        (A, "GRP_001/raw/x.fastq.gz", _RUN1, _RUN2),
+        dates={f"proj/ORDER_A/{_RUN1}": _OLD, f"proj/ORDER_A/{_RUN2}": _NEW},
+    )
+    assert _kept(result, 0) == [f"proj/ORDER_A/{_RUN2}"]
+    assert result.skipped == 1
+    assert result.errors == [
+        "GroupID GRP_001, sample S1: 2 h5 files in ORDER_A; keeping the newest "
+        "(last modified 2025-04-01 12:00 UTC) and skipping 1 older one(s) "
+        "(last modified 2025-03-01 12:00 UTC), not in any output"
+    ]
+
+
+@pytest.mark.parametrize(
+    "dates",
+    [
+        {f"proj/ORDER_A/{_RUN1}": _NEW, f"proj/ORDER_A/{_RUN2}": _NEW},
+        {f"proj/ORDER_A/{_RUN1}": _NEW},
+    ],
+    ids=["tie", "missing"],
+)
+def test_resolve_h5s_tie_or_missing_date_keeps_all_with_a_warning(dates) -> None:
+    result = _resolve((A, "GRP_001/raw/x.fastq.gz", _RUN1, _RUN2), dates=dates)
+    assert len(_kept(result, 0)) == 2
+    assert result.skipped == 0
+    assert result.errors == []
+    assert len(result.warnings) == 1
+    assert result.warnings[0].startswith("GroupID GRP_001, sample S1: 2 h5 files")
+
+
+def test_resolve_h5s_separate_samples_are_not_duplicates() -> None:
+    s2 = "GRP_001/processed/Run_1/outs/per_sample_outs/S2/m.h5"
+    result = _resolve(
+        (A, "GRP_001/raw/x.fastq.gz", _RUN1, s2),
+        dates={f"proj/ORDER_A/{_RUN1}": _OLD, f"proj/ORDER_A/{s2}": _NEW},
+    )
+    assert len(_kept(result, 0)) == 2
+    assert result.errors == [] and result.warnings == []
 
 
 def test_h5_group_ids_in_main_counts_only_groups_with_an_h5() -> None:

@@ -22,7 +22,7 @@ from .constants import (
 from .fastq import is_target_file
 from .h5_introspect import introspect_h5
 from .models import NO_ERROR_MESSAGE, ListedObject, RunSummary, failure_detail
-from .orders import OrderPrefix, RoutedFile
+from .orders import OrderPrefix, RoutedFile, extract_sample_name
 from .retry import retry_with_backoff
 from .s3_utils import (
     fetch_crc64nvme,
@@ -33,17 +33,6 @@ from .s3_utils import (
 )
 from .sheets import LabIdentity
 from .tsv_writer import TsvWriter
-
-
-def extract_sample_name(key: str) -> str:
-    """Directory immediately under ``per_sample_outs/``, or empty."""
-    _head, marker, tail = key.partition("per_sample_outs/")
-    if not marker:
-        return ""
-    sample, slash, _rest = tail.partition("/")
-    if not slash or not sample:
-        return ""
-    return sample
 
 
 def extract_library(key: str) -> str:

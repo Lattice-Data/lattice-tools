@@ -26,6 +26,7 @@ Pure by design: nothing in this module talks to S3.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Callable, Iterable, Mapping, Sequence
 
 from .models import ListedObject
@@ -368,54 +369,208 @@ def scan_order_folders(
     )
 
 
+def extract_sample_name(key: str) -> str:
+    """Directory immediately under ``per_sample_outs/``, or empty."""
+    _head, marker, tail = key.partition("per_sample_outs/")
+    if not marker:
+        return ""
+    sample, slash, _rest = tail.partition("/")
+    if not slash or not sample:
+        return ""
+    return sample
+
+
+def _utc(when: datetime) -> str:
+    if when.tzinfo is not None:
+        when = when.astimezone(timezone.utc)
+    return when.strftime("%Y-%m-%d %H:%M UTC")
+
+
 @dataclass
-class MainH5Resolution:
-    """The h5 listings to route, after the main order's h5s are checked."""
+class H5Resolution:
+    """The h5 listings to route, after the one-h5-per-GroupID rules."""
 
     listings: list[tuple[OrderPrefix, list[ListedObject]]]
-    # One ERROR line per GroupID whose main-order h5s were skipped.
+    # The main order's GroupIDs: its raw/ folders, plus GroupIDs whose h5 is
+    # in the main order while their raw/ is only in a re-sequencing order.
+    main_group_ids: frozenset[str] = frozenset()
+    # ERROR lines: each names a GroupID whose h5s were skipped or not used.
     errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     skipped: int = 0
 
 
-def resolve_main_h5s(
+def _role(order: OrderPrefix) -> str:
+    if order.is_primary:
+        return f"the main order {order.cro_order}"
+    return f"re-sequencing order {order.cro_order}"
+
+
+def _dedupe_within_order(
+    order: OrderPrefix,
+    pairs: list[tuple[str, ListedObject]],
+    checked: Callable[[str], bool],
+    errors: list[str],
+    warnings: list[str],
+) -> list[tuple[str, ListedObject]]:
+    """Keep the newest h5 per GroupID and sample within one order."""
+    groups: dict[tuple[str, str], list[ListedObject]] = {}
+    for gid, obj in pairs:
+        groups.setdefault((gid, extract_sample_name(obj.key)), []).append(obj)
+    drop: set[str] = set()
+    for (gid, sample), objs in sorted(groups.items()):
+        if len(objs) < 2 or not checked(gid):
+            continue
+        label = f"GroupID {gid}" + (f", sample {sample}" if sample else "")
+        dates = [o.last_modified for o in objs]
+        if any(d is None for d in dates):
+            warnings.append(
+                f"{label}: {len(objs)} h5 files in {order.cro_order}, and not "
+                "every one has a LastModified date, so all are kept, one row "
+                "each; check which to submit"
+            )
+            continue
+        newest = max(dates)  # type: ignore[type-var]
+        if sum(1 for d in dates if d == newest) > 1:
+            warnings.append(
+                f"{label}: {len(objs)} h5 files in {order.cro_order}, and more "
+                f"than one has the newest LastModified ({_utc(newest)}), so all "
+                "are kept, one row each; check which to submit"
+            )
+            continue
+        older = [o for o in objs if o.last_modified != newest]
+        drop.update(o.key for o in older)
+        oldest = min(o.last_modified for o in older)  # type: ignore[type-var]
+        errors.append(
+            f"{label}: {len(objs)} h5 files in {order.cro_order}; keeping the "
+            f"newest (last modified {_utc(newest)}) and skipping {len(older)} "
+            f"older one(s) (last modified {_utc(oldest)}"
+            + ("" if len(older) == 1 else " or later")
+            + "), not in any output"
+        )
+    return [(gid, obj) for gid, obj in pairs if obj.key not in drop]
+
+
+def resolve_h5s(
     listings: Sequence[tuple[OrderPrefix, Sequence[ListedObject]]],
     folders: Sequence[OrderFolders],
-) -> MainH5Resolution:
-    """Apply the h5 rules for the main order's GroupIDs and processed/ folders.
+    *,
+    include_new: bool,
+) -> H5Resolution:
+    """Apply the one-h5-per-GroupID rules across the main and re-sequencing orders.
 
     ``listings`` (the matched h5s) and ``folders`` hold the main order first.
-    The main order's GroupIDs are its folders with ``raw/``. Then:
+    An order has an h5 for a GroupID only if ``listings`` holds one; a
+    ``processed/`` folder without one never wins. In order:
 
-    - a main-order h5 under a GroupID with no ``raw/`` in the main order is
-      skipped, with an ERROR line;
-    - for a main GroupID that one re-sequencing order also has ``processed/``
-      for, the re-sequencing order wins: the main order's h5s for that GroupID
-      are skipped, with an ERROR line;
-    - two or more re-sequencing orders with ``processed/`` for the same main
-      GroupID cannot be decided, so the run stops: OrderError, before any file
-      is read.
+    1. A main order with h5s but no ``raw/`` folder at all stops the run
+       (OrderError): every one of its h5s would be skipped.
+    2. The main order's GroupIDs are its ``raw/`` folders, plus each GroupID
+       whose h5 is in the main order while its ``raw/`` is only in a
+       re-sequencing order.
+    3. Within one order, several h5s for one GroupID and sample: the newest
+       ``LastModified`` is kept and the rest skipped, with an ERROR line. A
+       tie or a missing date keeps them all, with a WARNING line.
+    4. Across orders, one h5 per GroupID: a re-sequencing order's h5 wins over
+       the main order's (skipped, with an ERROR line); a main h5 whose GroupID
+       has no ``raw/`` in any order is skipped; an h5 in two or more
+       re-sequencing orders cannot be decided, so the run stops (OrderError),
+       before any file is read. GroupIDs new to the main order are checked
+       only when ``include_new`` is true, since otherwise they are left out.
 
-    Skipped h5s are in no output. The other orders' listings are unchanged.
+    Skipped h5s are in no output.
     """
     if not folders or not folders[0].order.is_primary:
-        raise ValueError("resolve_main_h5s() needs the main order first")
+        raise ValueError("resolve_h5s() needs the main order first")
     main = folders[0]
-    main_order, main_objects = listings[0]
+    main_order = listings[0][0]
+    by_order = [
+        (order, [(group_id_for(o.key, order.prefix), o) for o in objects])
+        for order, objects in listings
+    ]
+
+    if by_order[0][1] and not main.with_raw:
+        raise OrderError(
+            f"The main order {main_order.cro_order} ({main_order.uri}) has "
+            f"{len(by_order[0][1])} h5 file(s) but no {{GroupID}}/raw/ folder. "
+            "With --resequencing-orders, the main order's GroupIDs come from "
+            "its raw/ folders, so every one of its h5s would be skipped. To "
+            "extract them, run without --resequencing-orders."
+        )
+
+    main_h5_groups = {gid for gid, _obj in by_order[0][1]}
+    reseq_raw = set().union(*(f.with_raw for f in folders[1:]))
+    adopted = (main_h5_groups - main.with_raw) & reseq_raw
+    main_group_ids = frozenset(main.with_raw | adopted)
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    for gid in sorted(adopted):
+        others = ", ".join(f.order.cro_order for f in folders[1:] if gid in f.with_raw)
+        warnings.append(
+            f"GroupID {gid} has an h5 but no {gid}/raw/ in the main order "
+            f"{main_order.cro_order}; {others} has {gid}/raw/, so it counts as "
+            "a main-order GroupID"
+        )
+
+    def checked(order: OrderPrefix) -> Callable[[str], bool]:
+        if order.is_primary:
+            return lambda gid: gid in main_group_ids
+        return lambda gid: include_new or gid in main_group_ids
+
+    deduped = [
+        (order, _dedupe_within_order(order, pairs, checked(order), errors, warnings))
+        for order, pairs in by_order
+    ]
+    skipped = sum(len(a[1]) - len(b[1]) for a, b in zip(by_order, deduped))
+    has_h5 = [{gid for gid, _obj in pairs} for _order, pairs in deduped]
+
+    to_check = set(main_group_ids)
+    if include_new:
+        for f, groups in zip(folders[1:], has_h5[1:]):
+            to_check |= (groups | f.processed) - main_group_ids
 
     undecided: dict[str, list[OrderPrefix]] = {}
     reseq_wins: dict[str, OrderPrefix] = {}
-    for gid in sorted(main.with_raw):
-        reseq_processed = [f.order for f in folders[1:] if gid in f.processed]
-        if len(reseq_processed) > 1:
-            undecided[gid] = reseq_processed
-        elif reseq_processed and gid in main.processed:
-            reseq_wins[gid] = reseq_processed[0]
+    unused: list[str] = []
+    for gid in sorted(to_check):
+        in_pool = [
+            (f, groups)
+            for f, groups in zip(folders, has_h5)
+            if gid in main_group_ids or not f.order.is_primary
+        ]
+        reseq_h5 = [
+            f.order for f, groups in in_pool if not f.order.is_primary and gid in groups
+        ]
+        if len(reseq_h5) > 1:
+            undecided[gid] = reseq_h5
+            continue
+        main_has = gid in main_group_ids and gid in has_h5[0]
+        if reseq_h5:
+            winner: OrderPrefix | None = reseq_h5[0]
+            if main_has:
+                reseq_wins[gid] = reseq_h5[0]
+        else:
+            winner = main_order if main_has else None
+        with_processed = [f for f, _groups in in_pool if gid in f.processed]
+        if len(with_processed) < 2:
+            continue
+        keeping = (
+            f"keeping {winner.cro_order}'s h5"
+            if winner is not None
+            else "no order has a matching h5 for it"
+        )
+        for f, groups in in_pool:
+            if gid in f.processed and gid not in groups:
+                unused.append(
+                    f"GroupID {gid}: {_role(f.order)} has {gid}/processed/ but "
+                    f"no matching h5 in it, so it is not used; {keeping}"
+                )
     if undecided:
         lines = [
-            f"{len(undecided)} GroupID(s) of the main order have processed/ in "
-            "more than one re-sequencing order; which is the deliverable cannot "
-            "be chosen:"
+            f"{len(undecided)} GroupID(s) have a matching h5 in more than one "
+            "re-sequencing order; there must be one h5 per GroupID across "
+            "orders, and which to keep cannot be chosen:"
         ]
         for gid, orders in undecided.items():
             lines.append(f"  GroupID {gid}:")
@@ -424,45 +579,46 @@ def resolve_main_h5s(
                 f" (re-sequencing order {o.cro_order})"
                 for o in orders
             )
-        lines.append(
-            "Keep one re-sequencing processed/ folder per GroupID, then re-run."
-        )
+        lines.append("Keep one re-sequencing order's h5 per GroupID, then re-run.")
         raise OrderError("\n".join(lines))
 
     no_raw: dict[str, int] = {}
     overridden: dict[str, int] = {}
     kept: list[ListedObject] = []
-    for obj in main_objects:
-        gid = group_id_for(obj.key, main_order.prefix)
-        if gid not in main.with_raw:
+    for gid, obj in deduped[0][1]:
+        if gid not in main_group_ids:
             no_raw[gid] = no_raw.get(gid, 0) + 1
         elif gid in reseq_wins:
             overridden[gid] = overridden.get(gid, 0) + 1
         else:
             kept.append(obj)
 
-    errors: list[str] = []
     for gid, count in sorted(no_raw.items()):
         errors.append(
             f"GroupID {gid}: the main order {main_order.cro_order} has "
             f"{count} h5 file(s) under {gid}/processed/ but no {gid}/raw/ "
-            "folder, so it is not a main-order GroupID; skipped, not in any "
-            "output"
+            "folder in any order, so it is not a main-order GroupID; skipped, "
+            "not in any output"
         )
     for gid in sorted(reseq_wins):
         winner = reseq_wins[gid]
-        count = overridden.get(gid, 0)
         errors.append(
             f"GroupID {gid}: both the main order {main_order.cro_order} and "
-            f"re-sequencing order {winner.cro_order} have {gid}/processed/; "
+            f"re-sequencing order {winner.cro_order} have an h5 for {gid}; "
             f"keeping {winner.cro_order}'s (the re-sequencing order wins) and "
-            f"skipping the main order's ({count} h5 file(s), not in any output)"
+            f"skipping the main order's ({overridden[gid]} h5 file(s), not in "
+            "any output)"
         )
-    resolved = [(main_order, kept)] + [(o, list(objs)) for o, objs in listings[1:]]
-    return MainH5Resolution(
+    errors.extend(unused)
+    resolved = [(main_order, kept)] + [
+        (order, [obj for _gid, obj in pairs]) for order, pairs in deduped[1:]
+    ]
+    return H5Resolution(
         listings=resolved,
+        main_group_ids=main_group_ids,
         errors=errors,
-        skipped=sum(no_raw.values()) + sum(overridden.values()),
+        warnings=warnings,
+        skipped=skipped + sum(no_raw.values()) + sum(overridden.values()),
     )
 
 
@@ -501,8 +657,8 @@ def route(
 
     ``listings`` holds the main order first, then each re-sequencing order.
     The main order's GroupIDs come from the files it matched, plus any in
-    ``main_group_ids`` (h5 passes the main order's GroupID folders with
-    ``raw/``, so one holding only ``raw/`` still counts). An output set is only made for a re-sequencing
+    ``main_group_ids`` (h5 passes ``H5Resolution.main_group_ids``, so one
+    holding only ``raw/`` still counts). An output set is only made for a re-sequencing
     order that brought new GroupIDs, and only when ``include_new`` is true.
     With ``include_new`` false, files with new GroupIDs are re-sequencing for
     a separate order: they go into ``left_out`` and no output.

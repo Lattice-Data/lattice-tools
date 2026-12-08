@@ -584,9 +584,9 @@ def test_h5_both_processed_reseq_wins_with_an_error(
     out = capsys.readouterr().out
     assert (
         "ERROR: GroupID GRP_001: both the main order ORDER_A and re-sequencing "
-        "order ORDER_B have GRP_001/processed/; keeping ORDER_B's"
+        "order ORDER_B have an h5 for GRP_001; keeping ORDER_B's"
     ) in out
-    assert "Skipped 1 main-order h5 file(s)" in out
+    assert "Skipped 1 h5 file(s); see the ERROR lines above" in out
     # Only ORDER_B's h5 is written, in the main TSV, listing both runs' reads.
     rows = _h5_rows(tmp_path / "ORDER_A_h5_info.tsv")
     assert list(rows) == [f"s3://{BUCKET}/{_h5('ORDER_B', 'GRP_001')}"]
@@ -598,20 +598,118 @@ def test_h5_both_processed_reseq_wins_with_an_error(
     ]
 
 
-def test_h5_reseq_processed_without_the_target_still_wins(
+def test_h5_reseq_processed_without_the_target_keeps_main(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # ORDER_B has GRP_001/processed/ but no matching h5: it still wins, so
-    # ORDER_A's h5 is skipped and the main TSV gets no GRP_001 row.
+    # ORDER_B has GRP_001/processed/ but no matching h5, so it never wins:
+    # ORDER_A's h5 keeps its row, and an ERROR line names ORDER_B's folder.
     keys = [
         _h5("ORDER_A", "GRP_001"),
         f"{PROJ}ORDER_A/GRP_001/raw/RUN1_R1_001.fastq.gz",
-        f"{PROJ}ORDER_B/GRP_001/processed/other.h5",
-        _h5("ORDER_B", "GRP_003"),
+        f"{PROJ}ORDER_B/GRP_001/raw/RUN2_R1_001.fastq.gz",
+        f"{PROJ}ORDER_B/GRP_001/processed/web_summary.html",
     ]
-    assert _run_h5(keys, _reseq("ORDER_B", contains_new="true"), tmp_path) == 0
-    assert "skipping the main order's (1 h5 file(s)" in capsys.readouterr().out
-    assert not (tmp_path / "ORDER_A_h5_info.tsv").exists()
+    assert _run_h5(keys, [*_reseq("ORDER_B"), "--strict"], tmp_path) == 0
+    out = capsys.readouterr().out
+    assert (
+        "ERROR: GroupID GRP_001: re-sequencing order ORDER_B has "
+        "GRP_001/processed/ but no matching h5 in it, so it is not used; "
+        "keeping ORDER_A's h5"
+    ) in out
+    assert "Skipped" not in out
+    assert list(_h5_rows(tmp_path / "ORDER_A_h5_info.tsv")) == [
+        f"s3://{BUCKET}/{_h5('ORDER_A', 'GRP_001')}"
+    ]
+
+
+def test_h5_skipped_h5_fails_strict_but_writes_outputs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    keys = [
+        _h5("ORDER_A", "GRP_001"),
+        f"{PROJ}ORDER_A/GRP_001/raw/RUN1_R1_001.fastq.gz",
+        _h5("ORDER_B", "GRP_001"),
+    ]
+    assert _run_h5(keys, [*_reseq("ORDER_B"), "--strict"], tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "Skipped 1 h5 file(s); see the ERROR lines above (fails --strict)" in out
+    assert list(_h5_rows(tmp_path / "ORDER_A_h5_info.tsv")) == [
+        f"s3://{BUCKET}/{_h5('ORDER_B', 'GRP_001')}"
+    ]
+
+
+def test_h5_main_order_without_any_raw_stops(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    keys = [_h5("ORDER_A", "GRP_001"), _h5("ORDER_B", "GRP_002")]
+    assert _run_h5(keys, _reseq("ORDER_B"), tmp_path) == 1
+    err = capsys.readouterr().err
+    assert "has 1 h5 file(s) but no {GroupID}/raw/ folder" in err
+    assert "run without --resequencing-orders" in err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_h5_main_h5_with_raw_only_in_reseq_order_is_a_main_group(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # GRP_001's h5 is in ORDER_A, but its raw/ is only in ORDER_B, which also
+    # re-processed it. With the default (contains-new false) it still lands in
+    # the main TSV, as ORDER_B's h5.
+    keys = [
+        f"{PROJ}ORDER_A/GRP_002/raw/RUN1-G2_R1_001.fastq.gz",
+        _h5("ORDER_A", "GRP_001"),
+        f"{PROJ}ORDER_B/GRP_001/raw/RUN2_R1_001.fastq.gz",
+        _h5("ORDER_B", "GRP_001"),
+    ]
+    assert _run_h5(keys, _reseq("ORDER_B", contains_new=None), tmp_path) == 0
+    out = capsys.readouterr().out
+    assert "so it counts as a main-order GroupID" in out
+    assert "None of re-sequencing order" not in out
+    rows = _h5_rows(tmp_path / "ORDER_A_h5_info.tsv")
+    assert list(rows) == [f"s3://{BUCKET}/{_h5('ORDER_B', 'GRP_001')}"]
+    row = rows[f"s3://{BUCKET}/{_h5('ORDER_B', 'GRP_001')}"]
+    assert json.loads(row["derived_from"]) == ["example-lab:RUN2_R1_001.fastq.gz"]
+
+
+@pytest.mark.parametrize(("contains_new", "code"), [("true", 1), ("false", 0)])
+def test_h5_new_group_in_two_reseq_orders(
+    contains_new: str, code: int, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    keys = [
+        _h5("ORDER_A", "GRP_001"),
+        f"{PROJ}ORDER_A/GRP_001/raw/RUN1_R1_001.fastq.gz",
+        _h5("ORDER_B", "GRP_009"),
+        _h5("ORDER_C", "GRP_009"),
+    ]
+    argv = _reseq("ORDER_B", "ORDER_C", contains_new=contains_new)
+    assert _run_h5(keys, argv, tmp_path) == code
+    captured = capsys.readouterr()
+    if contains_new == "true":
+        assert "GroupID GRP_009:" in captured.err
+        assert list(tmp_path.iterdir()) == []
+    else:
+        assert "GRP_009" not in captured.out
+
+
+def test_h5_keeps_the_newest_h5_within_an_order(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = f"{PROJ}ORDER_A/GRP_001/processed/Run_1/outs/per_sample_outs/S1/{H5}"
+    new = f"{PROJ}ORDER_A/GRP_001/processed/Run_2/outs/per_sample_outs/S1/{H5}"
+    dates = {
+        old: "2025-03-01",
+        new: "2025-04-01",
+        f"{PROJ}ORDER_A/GRP_001/raw/RUN1_R1_001.fastq.gz": "2025-02-01",
+        _h5("ORDER_B", "GRP_003"): "2025-04-02",
+    }
+    client = _dated_client(dates)
+    assert _run_h5(list(dates), _reseq("ORDER_B"), tmp_path, client=client) == 0
+    out = capsys.readouterr().out
+    assert (
+        "ERROR: GroupID GRP_001, sample S1: 2 h5 files in ORDER_A; keeping the "
+        "newest (last modified 2025-04-01 12:00 UTC)"
+    ) in out
+    assert list(_h5_rows(tmp_path / "ORDER_A_h5_info.tsv")) == [f"s3://{BUCKET}/{new}"]
 
 
 def test_h5_two_reseq_orders_processed_stops(
@@ -643,7 +741,7 @@ def test_h5_main_h5_without_raw_is_skipped_with_an_error(
     assert _run_h5(keys, _reseq("ORDER_B"), tmp_path) == 0
     out = capsys.readouterr().out
     assert "ERROR: GroupID GRP_002: the main order ORDER_A has 1 h5 file(s)" in out
-    assert "Skipped 1 main-order h5 file(s); see the ERROR lines above" in out
+    assert "Skipped 1 h5 file(s); see the ERROR lines above" in out
     assert "no GRP_002/raw/ folder" in out
     assert list(_h5_rows(tmp_path / "ORDER_A_h5_info.tsv")) == [
         f"s3://{BUCKET}/{_h5('ORDER_A', 'GRP_001')}"

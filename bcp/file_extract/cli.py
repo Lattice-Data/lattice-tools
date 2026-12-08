@@ -48,7 +48,7 @@ from .orders import (
     check_layout,
     h5_group_ids_in_main,
     parse_order_prefixes,
-    resolve_main_h5s,
+    resolve_h5s,
     route,
     scan_order_folders,
 )
@@ -747,12 +747,15 @@ def _run_h5_orders(args: argparse.Namespace) -> int:
     ]
     # Refuse anything but the 10x layout before a single file is read.
     check_layout(listings, PROCESSED_LAYOUT)
-    # Main GroupIDs are the main order's raw/ folders. Skip a main h5 with no
-    # raw/, and a main h5 whose GroupID a re-sequencing order also processed
-    # (the re-sequencing order wins); stop if two re-sequencing orders did.
-    resolution = resolve_main_h5s(listings, folders)
-    main_group_ids = folders[0].with_raw
+    # One h5 per GroupID across orders: keep the newest within an order, the
+    # re-sequencing order's over the main's, and stop if two re-sequencing
+    # orders have one. Skips are ERROR lines and fail --strict.
+    resolution = resolve_h5s(
+        listings, folders, include_new=args.resequencing_contains_new
+    )
+    main_group_ids = resolution.main_group_ids
     _print_errors(resolution.errors)
+    _print_warnings(resolution.warnings)
     # A re-sequencing order's FASTQs are used only for GroupIDs with a row in
     # the main TSV, so only those make a reads-only top-up.
     in_main = h5_group_ids_in_main(resolution.listings, main_group_ids)
@@ -778,12 +781,13 @@ def _run_h5_orders(args: argparse.Namespace) -> int:
     _print_left_out(routing)
     if resolution.skipped:
         print(
-            f"Skipped {resolution.skipped} main-order h5 file(s); see the ERROR "
-            "lines above"
+            f"Skipped {resolution.skipped} h5 file(s); see the ERROR lines above"
+            + (" (fails --strict)" if args.strict else "")
         )
+    strict_fail = bool(routing.empty_orders or resolution.skipped)
     if not sets:
         print("Nothing to do.")
-        return 1 if args.strict and routing.empty_orders else 0
+        return 1 if args.strict and strict_fail else 0
 
     has_failures = False
     for output_set in sets:
@@ -831,7 +835,7 @@ def _run_h5_orders(args: argparse.Namespace) -> int:
         _print_failures(summary.failures)
         has_failures = has_failures or summary.has_failures
 
-    if args.strict and (has_failures or routing.empty_orders):
+    if args.strict and (has_failures or strict_fail):
         return 1
     return 0
 
@@ -1209,8 +1213,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--strict",
         action="store_true",
         help=(
-            "Exit 1 if any per-file enrichment fails, or if a "
-            "--resequencing-orders entry matches no files"
+            "Exit 1 if any per-file enrichment fails, or, with "
+            "--resequencing-orders, if an entry matches no files or any h5 "
+            "is skipped"
         ),
     )
     _add_resequencing_argument(h5, PROCESSED_LAYOUT.description)
