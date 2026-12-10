@@ -37,7 +37,13 @@ def list_objects_with_size(
         for obj in page.get("Contents", []):
             key = obj["Key"]
             if predicate is None or predicate(key):
-                results.append(ListedObject(key=key, size_bytes=obj["Size"]))
+                results.append(
+                    ListedObject(
+                        key=key,
+                        size_bytes=obj["Size"],
+                        last_modified=obj.get("LastModified"),
+                    )
+                )
     return results
 
 

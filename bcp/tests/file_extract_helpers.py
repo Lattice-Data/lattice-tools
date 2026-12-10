@@ -36,12 +36,15 @@ class MockS3Client:
         object_bodies: dict[str, bytes | str] | None = None,
         crc_by_key: dict[str, str] | None = None,
         paginated_pages: dict[tuple[str, str], list[dict]] | None = None,
+        last_modified: dict[str, Any] | None = None,
     ) -> None:
         self._keys = keys or []
         self._sizes = sizes or {}
         self._object_bodies = object_bodies or {}
         self._crc_by_key = crc_by_key or {}
         self._paginated_pages = paginated_pages or {}
+        # Key -> LastModified datetime, listed only for the keys given.
+        self._last_modified = last_modified or {}
         # Lets tests assert how many times a prefix was walked.
         self.paginate_calls = 0
         # Every get_object call's arguments, so tests can assert what was asked.
@@ -59,7 +62,10 @@ class MockS3Client:
         contents = []
         for key in self._keys:
             if key.startswith(Prefix):
-                contents.append({"Key": key, "Size": self._sizes.get(key, 0)})
+                entry = {"Key": key, "Size": self._sizes.get(key, 0)}
+                if key in self._last_modified:
+                    entry["LastModified"] = self._last_modified[key]
+                contents.append(entry)
         return {"Contents": contents} if contents else {}
 
     def get_object_attributes(
