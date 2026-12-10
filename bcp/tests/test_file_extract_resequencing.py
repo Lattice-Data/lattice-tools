@@ -623,6 +623,28 @@ def test_h5_reseq_processed_without_the_target_keeps_main(
     ]
 
 
+def test_h5_reseq_wins_whole_group_and_warns_on_missing_samples(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    keys = [
+        _h5("ORDER_A", "GRP_001", "S1"),
+        _h5("ORDER_A", "GRP_001", "S2"),
+        f"{PROJ}ORDER_A/GRP_001/raw/RUN1_R1_001.fastq.gz",
+        _h5("ORDER_B", "GRP_001", "S1"),
+    ]
+    assert _run_h5(keys, _reseq("ORDER_B"), tmp_path) == 0
+    out = capsys.readouterr().out
+    assert (
+        "WARNING: GroupID GRP_001: 1 sample(s) have an h5 in the main order "
+        "ORDER_A but not in re-sequencing order ORDER_B: S2."
+    ) in out
+    assert "Skipped 2 h5 file(s)" in out
+    # No mix of orders within the GroupID: only ORDER_B's S1 is written.
+    assert list(_h5_rows(tmp_path / "ORDER_A_h5_info.tsv")) == [
+        f"s3://{BUCKET}/{_h5('ORDER_B', 'GRP_001', 'S1')}"
+    ]
+
+
 def test_h5_skipped_h5_fails_strict_but_writes_outputs(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

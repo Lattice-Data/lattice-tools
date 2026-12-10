@@ -486,8 +486,9 @@ def resolve_h5s(
     3. Within one order, several h5s for one GroupID and sample: the newest
        ``LastModified`` is kept and the rest skipped, with an ERROR line. A
        tie or a missing date keeps them all, with a WARNING line.
-    4. Across orders, one h5 per GroupID: a re-sequencing order's h5 wins over
-       the main order's (skipped, with an ERROR line); a main h5 whose GroupID
+    4. Across orders, a GroupID's h5s all come from one order: a re-sequencing
+       order's h5s win over the main order's (skipped, with an ERROR line, and
+       a WARNING naming any main-order sample the winner lacks); a main h5 whose GroupID
        has no ``raw/`` in any order is skipped; an h5 in two or more
        re-sequencing orders cannot be decided, so the run stops (OrderError),
        before any file is read. GroupIDs new to the main order are checked
@@ -531,9 +532,14 @@ def resolve_h5s(
             "a main-order GroupID"
         )
 
+    # A main GroupID a re-sequencing order has an h5 for is won by that order
+    # (or stops the run), so every main h5 for it is skipped in rule 4: do not
+    # first pick a "newest" main h5 that is skipped anyway.
+    reseq_h5_groups = {gid for _order, pairs in by_order[1:] for gid, _obj in pairs}
+
     def checked(order: OrderPrefix) -> Callable[[str], bool]:
         if order.is_primary:
-            return lambda gid: gid in main_group_ids
+            return lambda gid: gid in main_group_ids and gid not in reseq_h5_groups
         return lambda gid: include_new or gid in main_group_ids
 
     deduped = [
@@ -608,14 +614,24 @@ def resolve_h5s(
 
     no_raw: dict[str, int] = {}
     overridden: dict[str, int] = {}
+    main_samples: dict[str, set[str]] = {}
     kept: list[ListedObject] = []
     for gid, obj in deduped[0][1]:
         if gid not in main_group_ids:
             no_raw[gid] = no_raw.get(gid, 0) + 1
         elif gid in reseq_wins:
             overridden[gid] = overridden.get(gid, 0) + 1
+            main_samples.setdefault(gid, set()).add(extract_sample_name(obj.key))
         else:
             kept.append(obj)
+    # h5s come from one order per GroupID, never a mix: a sample the main
+    # order has but the winning re-sequencing order lacks is not taken from
+    # the main order. Name those samples, so the gap is not silent.
+    winner_samples: dict[str, set[str]] = {}
+    for order, pairs in deduped[1:]:
+        for gid, obj in pairs:
+            if reseq_wins.get(gid) == order:
+                winner_samples.setdefault(gid, set()).add(extract_sample_name(obj.key))
 
     for gid, count in sorted(no_raw.items()):
         errors.append(
@@ -633,6 +649,17 @@ def resolve_h5s(
             f"skipping the main order's ({overridden[gid]} h5 file(s), not in "
             "any output)"
         )
+        missing = sorted(
+            main_samples.get(gid, set()) - winner_samples.get(gid, set()) - {""}
+        )
+        if missing:
+            warnings.append(
+                f"GroupID {gid}: {len(missing)} sample(s) have an h5 in the "
+                f"main order {main_order.cro_order} but not in re-sequencing "
+                f"order {winner.cro_order}: {_names_block(missing)}. h5s come "
+                "from one order per GroupID, so these samples are skipped and "
+                "in no output; check that the re-sequencing order is complete"
+            )
     errors.extend(unused)
     resolved = [(main_order, kept)] + [
         (order, [obj for _gid, obj in pairs]) for order, pairs in deduped[1:]

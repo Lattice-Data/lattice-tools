@@ -505,6 +505,46 @@ def test_resolve_h5s_reseq_h5_wins_over_main() -> None:
     ]
 
 
+_S = "GRP_001/processed/outs/per_sample_outs/{}/m.h5"
+
+
+def test_resolve_h5s_reseq_wins_the_whole_group_and_names_missing_samples() -> None:
+    # One order per GroupID: B's S1 wins, and main's S2 is not taken from the
+    # main order; a WARNING names it.
+    result = _resolve(
+        (A, "GRP_001/raw/x.fastq.gz", _S.format("S1"), _S.format("S2")),
+        (B, "GRP_001/raw/y.fastq.gz", _S.format("S1")),
+    )
+    assert _kept(result, 0) == []
+    assert _kept(result, 1) == [f"proj/ORDER_B/{_S.format('S1')}"]
+    assert result.skipped == 2
+    assert result.warnings == [
+        "GroupID GRP_001: 1 sample(s) have an h5 in the main order ORDER_A but "
+        "not in re-sequencing order ORDER_B: S2. h5s come from one order per "
+        "GroupID, so these samples are skipped and in no output; check that "
+        "the re-sequencing order is complete"
+    ]
+
+
+def test_resolve_h5s_same_samples_in_both_orders_no_warning() -> None:
+    result = _resolve(
+        (A, "GRP_001/raw/x.fastq.gz", _S.format("S1"), _S.format("S2")),
+        (B, "GRP_001/raw/y.fastq.gz", _S.format("S1"), _S.format("S2")),
+    )
+    assert len(_kept(result, 1)) == 2
+    assert result.warnings == []
+
+
+def test_resolve_h5s_two_reseq_orders_with_different_samples_stop() -> None:
+    # Still one order per GroupID: B's S1 and C's S2 cannot be combined.
+    with pytest.raises(OrderError, match="GroupID GRP_001:"):
+        _resolve(
+            (A, "GRP_001/raw/x.fastq.gz"),
+            (B, _S.format("S1")),
+            (C, _S.format("S2")),
+        )
+
+
 def test_resolve_h5s_reseq_processed_without_an_h5_keeps_main() -> None:
     # ORDER_B has GRP_001/processed/ but only a web summary: the main h5 stays.
     result = _resolve(
@@ -652,6 +692,25 @@ def test_resolve_h5s_keeps_the_newest_h5_within_an_order() -> None:
         "(last modified 2025-04-01 12:00 UTC) and skipping 1 older one(s) "
         "(last modified 2025-03-01 12:00 UTC), not in any output"
     ]
+
+
+def test_resolve_h5s_main_duplicates_lost_to_reseq_get_one_error() -> None:
+    # The re-sequencing order wins GRP_001, so the main order's two h5s are
+    # both skipped in one ERROR line; no "keeping the newest" line for them.
+    result = _resolve(
+        (A, "GRP_001/raw/x.fastq.gz", _RUN1, _RUN2),
+        (B, "GRP_001/raw/y.fastq.gz", _RUN1),
+        dates={
+            f"proj/ORDER_A/{_RUN1}": _OLD,
+            f"proj/ORDER_A/{_RUN2}": _NEW,
+            f"proj/ORDER_B/{_RUN1}": _NEW,
+        },
+    )
+    assert _kept(result, 0) == []
+    assert _kept(result, 1) == [f"proj/ORDER_B/{_RUN1}"]
+    assert result.skipped == 2
+    assert len(result.errors) == 1
+    assert "skipping the main order's (2 h5 file(s)" in result.errors[0]
 
 
 @pytest.mark.parametrize(
