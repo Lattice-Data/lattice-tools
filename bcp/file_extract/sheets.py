@@ -88,6 +88,9 @@ class SequenceFileRecord:
 
     ``cro_order`` is the order the file was sequenced in. It is set only when a
     run spans re-sequencing orders; empty means the run's ``--cro-order``.
+
+    ``derived_from`` holds the aliases of the files this one was made from
+    (trimmed FASTQs: their raw CRAM). Empty leaves the sheet cell blank.
     """
 
     key: str
@@ -100,6 +103,7 @@ class SequenceFileRecord:
     crc64nvme_base64: str = ""
     read_count: int | None = None
     cro_order: str = ""
+    derived_from: tuple[str, ...] = ()
 
     @property
     def filename(self) -> str:
@@ -423,6 +427,9 @@ def sequence_file_row(
         "s3_uri": record.s3_uri,
         "crc64nvme_base64": record.crc64nvme_base64,
         "no_file_available": NO_FILE_AVAILABLE_FALSE,
+        "derived_from": (
+            json.dumps(list(record.derived_from)) if record.derived_from else ""
+        ),
         "status": STATUS_CURRENT,
         "read_count": record.read_count,
         "file_size": record.file_size,
