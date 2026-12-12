@@ -25,10 +25,11 @@ Pure by design: nothing in this module talks to S3.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Callable, Iterable, Mapping, Sequence
 
+from .constants import PIPELINE_CELLRANGER, PIPELINE_LABELS, PIPELINE_STARSOLO
 from .models import ListedObject
 from .s3_utils import parse_s3_uri, s3_uri_for
 
@@ -321,7 +322,9 @@ class OrderFolders:
     ``with_raw`` holds the GroupIDs with a ``raw/`` folder, which is what
     makes a GroupID the main order's. ``with_fastqs`` holds the GroupIDs whose
     ``raw/`` has a selected FASTQ, when :func:`scan_order_folders` was given a
-    FASTQ test.
+    FASTQ test. ``pipelines`` maps each GroupID with ``processed/`` output to
+    the pipelines whose output is there: ``processed/starsolo/`` is STARsolo,
+    anything else under ``processed/`` is Cell Ranger.
     """
 
     order: OrderPrefix
@@ -333,6 +336,16 @@ class OrderFolders:
     h5_names: Mapping[str, frozenset[str]] = field(
         default_factory=dict, compare=False, hash=False
     )
+    pipelines: Mapping[str, frozenset[str]] = field(
+        default_factory=dict, compare=False, hash=False
+    )
+
+
+def _pipeline_below_processed(parts: Sequence[str]) -> str:
+    """``parts`` is ``[GroupID, "processed", ...]``; the folder after it decides."""
+    if len(parts) >= 4 and parts[2].lower() == PIPELINE_STARSOLO:
+        return PIPELINE_STARSOLO
+    return PIPELINE_CELLRANGER
 
 
 def scan_order_folders(
@@ -352,6 +365,7 @@ def scan_order_folders(
     with_fastqs: set[str] = set()
     with_raw: set[str] = set()
     h5_names: dict[str, set[str]] = {}
+    pipelines: dict[str, set[str]] = {}
     for obj in objects:
         parts = obj.key[len(order.prefix) :].split("/")
         if len(parts) < 3 or not parts[0] or parts[0] in STRUCTURAL_FOLDERS:
@@ -361,6 +375,11 @@ def scan_order_folders(
         group_ids.add(parts[0])
         if parts[1] == "processed":
             processed.add(parts[0])
+            # A folder marker (key ending in "/") is no pipeline's output.
+            if parts[-1]:
+                pipelines.setdefault(parts[0], set()).add(
+                    _pipeline_below_processed(parts)
+                )
             if parts[-1].lower().endswith(".h5"):
                 h5_names.setdefault(parts[0], set()).add(parts[-1])
             continue
@@ -374,7 +393,41 @@ def scan_order_folders(
         frozenset(with_fastqs),
         frozenset(with_raw),
         {gid: frozenset(names) for gid, names in h5_names.items()},
+        {gid: frozenset(found) for gid, found in pipelines.items()},
     )
+
+
+def pipelines_by_group(folders: Sequence[OrderFolders]) -> dict[str, set[str]]:
+    """GroupID -> every pipeline with output for it, in any of the orders."""
+    present: dict[str, set[str]] = {}
+    for f in folders:
+        for gid, found in f.pipelines.items():
+            present.setdefault(gid, set()).update(found)
+    return present
+
+
+def scope_to_pipelines(
+    folders: Sequence[OrderFolders],
+    chosen: Mapping[str, str],
+    requested: str | None = None,
+) -> list[OrderFolders]:
+    """``folders`` with ``processed`` limited to the pipeline being extracted.
+
+    A GroupID's ``processed/`` only counts in an order holding output of the
+    pipeline ``chosen`` for it (``requested``, i.e. ``--pipeline``, when
+    ``chosen`` does not name it). So :func:`resolve_h5s` does not call an
+    order's ``processed/`` unused because it holds only the other pipeline's
+    output. A GroupID neither names keeps every ``processed/``.
+    """
+    scoped: list[OrderFolders] = []
+    for f in folders:
+        keep = set()
+        for gid in f.processed:
+            pipeline = chosen.get(gid, requested)
+            if pipeline is None or pipeline in f.pipelines.get(gid, ()):
+                keep.add(gid)
+        scoped.append(replace(f, processed=frozenset(keep)))
+    return scoped
 
 
 def extract_sample_name(key: str) -> str:
@@ -703,6 +756,7 @@ def route(
     main_group_ids: Iterable[str] = (),
     include_new: bool = True,
     reads_only_shared: Mapping[str, int] | None = None,
+    other_pipeline_orders: Mapping[str, str] | None = None,
 ) -> Routing:
     """Route every listed file into the main output set or its own order's.
 
@@ -719,6 +773,11 @@ def route(
     main order's TSV (h5 passes it). Such an order that matched no file is a reads-only top-up,
     used through ``derived_from``: it is not empty, so it gets no warning and
     does not fail ``--strict``.
+
+    ``other_pipeline_orders`` (order ID -> the pipeline not extracted) names
+    orders whose h5s were all of the pipeline ``--pipeline`` did not choose.
+    Such an order is not empty: it is warned about, but not listed in
+    ``empty_orders``, so ``--strict`` does not fail on it.
     """
     if not listings or not listings[0][0].is_primary:
         raise ValueError("route() needs the main order first")
@@ -752,8 +811,16 @@ def route(
         routing.reports.append(report)
         if not objects:
             shared = (reads_only_shared or {}).get(order.cro_order, 0)
-            if shared:
-                report.reads_only_shared = shared
+            report.reads_only_shared = shared
+            other = (other_pipeline_orders or {}).get(order.cro_order)
+            if other:
+                # Said even for a reads-only top-up: an h5 is being left out.
+                routing.warnings.append(
+                    f"Re-sequencing order {order.cro_order} ({order.uri}) has "
+                    f"only {PIPELINE_LABELS[other]} output, which --pipeline "
+                    "leaves out; none of its h5s are written"
+                )
+            if shared or other:
                 continue
             routing.empty_orders.append(order)
             routing.warnings.append(
