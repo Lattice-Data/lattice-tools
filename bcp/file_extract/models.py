@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 
 
 @dataclass(frozen=True)
@@ -17,6 +18,8 @@ class ListedObject:
 
     key: str
     size_bytes: int
+    # When the object was written to S3 (the listing's LastModified), if known.
+    last_modified: datetime | None = field(default=None, compare=False)
 
 
 @dataclass
