@@ -186,9 +186,15 @@ def cram_set_stem(filename: str) -> str:
 def sample_dir_for(key: str) -> str:
     """Directory naming the CRO group -- the segment ahead of the last /raw/.
 
-    Falls back to the file's own parent when the key has no /raw/ (--no-require-raw).
+    A trimmed FASTQ's group is the segment ahead of its /trimmed/. Falls back to
+    the file's own parent when the key has neither (--no-require-raw).
     """
-    head = key.rsplit("/raw/", 1)[0] if "/raw/" in key else key.rsplit("/", 1)[0]
+    for segment in ("/raw/", "/trimmed/"):
+        if segment in key:
+            head = key.rsplit(segment, 1)[0]
+            break
+    else:
+        head = key.rsplit("/", 1)[0]
     return head.rsplit("/", 1)[-1]
 
 
