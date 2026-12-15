@@ -53,13 +53,14 @@ def extract_library(key: str) -> str:
 
 
 def sample_for_key(key: str) -> str:
-    """The ``sample`` column: per_sample_outs/ for Cell Ranger, else the GroupID.
+    """The ``sample`` column: the per_sample_outs/ folder, else the GroupID.
 
-    A STARsolo run is one sample per GroupID folder, with no per_sample_outs/.
+    A multiplexed Cell Ranger run (``cellranger multi``) has one h5 per sample
+    under ``per_sample_outs/{sample}/``. A run that is not multiplexed (Cell
+    Ranger count, or STARsolo) is one sample per GroupID folder, so ``sample``
+    is the GroupID, the same as ``library``. Blank only when neither is known.
     """
-    if pipeline_for_key(key) == PIPELINE_STARSOLO:
-        return extract_library(key)
-    return extract_sample_name(key)
+    return extract_sample_name(key) or extract_library(key)
 
 
 def fastq_basenames(objects: Iterable[ListedObject]) -> set[str]:

@@ -869,3 +869,23 @@ def test_reseq_order_with_chosen_pipeline_but_no_h5_still_fails_strict(
     out = capsys.readouterr().out
     assert "matched no files" in out
     assert "has only Cell Ranger output" not in out
+
+
+def test_cellranger_count_sample_is_the_group_id(tmp_path: Path) -> None:
+    # Not multiplexed: no per_sample_outs/, one sample per GroupID folder.
+    count = f"{PROJ}ORDER_A/GRP_4/processed/cellranger/R/outs/{CR_H5}"
+    multi = _cr_h5("ORDER_A", "GRP_2")
+    out = tmp_path / "count.tsv"
+    extract_h5(
+        _client([count, multi]),
+        BUCKET,
+        f"{PROJ}ORDER_A/",
+        str(out),
+        lab="example-lab",
+        do_introspect=False,
+        do_md5=False,
+        show_progress=False,
+    )
+    rows = _rows(out)
+    assert rows[_uri(count)]["sample"] == rows[_uri(count)]["library"] == "GRP_4"
+    assert rows[_uri(multi)]["sample"] == "S1"
