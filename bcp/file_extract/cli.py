@@ -74,8 +74,8 @@ from .scale_h5ad import DEFAULT_WORKERS as SCALE_DEFAULT_WORKERS
 from .scale_h5ad import default_scale_h5ad_output_name, extract_scale_h5ad
 from .scale_wells import ScaleExtractError
 from .trimmed import (
-    default_trimmed_output_names,
-    extract_trimmed_fastq,
+    default_trimmed_output_name,
+    default_trimmed_sheet_names,
     scan_trimmed_listing,
 )
 from .sheets import (
@@ -325,30 +325,46 @@ def _run_fastq(args: argparse.Namespace) -> int:
 
 
 def _run_trimmed_fastq(args: argparse.Namespace) -> int:
+    """The fastq mode over {GroupID}/trimmed/: the same sheets, its own names."""
     location = parse_s3_uri(args.s3_uri)
-    info_default, sheet_default = default_trimmed_output_names(location.prefix)
-    output = args.output or info_default
-    out_dir = Path(args.out_dir) if args.out_dir else Path(output).parent
-    sequence_file_path = out_dir / sheet_default.name
-    lab = LabIdentity.parse(args.lab, namespace=args.alias_namespace)
+    output = args.output or default_trimmed_output_name(location.prefix)
+    sheet_options = _sheet_options(args, output=output)
+    sequence_file_path, sequence_file_set_path = default_trimmed_sheet_names(
+        sheet_options.cro_order, out_dir=sheet_options.sequence_file_path.parent
+    )
+    sheet_options = replace(
+        sheet_options,
+        sequence_file_path=sequence_file_path,
+        sequence_file_set_path=sequence_file_set_path,
+    )
 
     print(f"Bucket: {location.bucket}")
     print(f"Prefix: {location.prefix}")
-    print(f"Lab: {lab.path} | alias namespace: {lab.namespace}")
+    print(
+        f"Lab: {sheet_options.lab.path} | alias namespace: "
+        f"{sheet_options.lab.namespace}"
+    )
+    print(
+        f"CRO order: {sheet_options.cro_order} | pilot: "
+        f"{'TRUE' if sheet_options.is_pilot_order else 'FALSE'} | platform: "
+        f"{sheet_options.sequencing_platform}"
+    )
+    order_warning = cro_order_mismatch_warning(sheet_options.cro_order, location.prefix)
+    if order_warning:
+        print(f"  WARNING: {order_warning}")
     print("Listing {GroupID}/trimmed/ fastq.gz files ...")
 
     s3_client = boto3.client("s3")
     listing = scan_trimmed_listing(s3_client, location.bucket, location.prefix)
-    summary = extract_trimmed_fastq(
+    summary = extract_fastq(
         s3_client,
         location.bucket,
         location.prefix,
         output,
-        sequence_file_path,
-        lab=lab,
         workers=args.workers,
         retries=args.retries,
         show_progress=not args.quiet,
+        sheets=sheet_options,
         listing=listing,
     )
 
@@ -372,8 +388,9 @@ def _run_trimmed_fastq(args: argparse.Namespace) -> int:
     warning = r1_r2_mismatch_warning(summary.read_tally)
     if warning:
         print(f"  WARNING: {warning}")
+    print(f"  SequenceFileSets: {summary.set_count}")
     print(f"  Output: {output}")
-    print(f"  SequenceFile sheet: {sequence_file_path}")
+    _print_sheet_outputs(sheet_options)
 
     _print_warnings(summary.warnings)
     _print_failures(summary.failures)
@@ -1441,31 +1458,18 @@ def build_parser() -> argparse.ArgumentParser:
         "trimmed_fastq",
         help="Extract the STARsolo pipeline's trimmed/ FASTQs.",
         description=(
-            "List the FASTQs directly inside each {GroupID}/trimmed/ folder\n"
-            "and write SequenceFile rows for them: CRC64NVME, read_count from\n"
-            "the companion -metadata.json, and file_size. The raw unaligned\n"
-            "CRAMs are not wrangled: derived_from is left blank, and no\n"
-            "SequenceFileSet sheet is written."
+            "The fastq mode, run on the FASTQs directly inside each\n"
+            "{GroupID}/trimmed/ folder: SequenceFile rows (CRC64NVME,\n"
+            "read_count from the companion -metadata.json, file_size) and one\n"
+            "SequenceFileSet per folder and read stem. The raw unaligned CRAMs\n"
+            "are not wrangled, so derived_from is left blank. Sheets are named\n"
+            "<cro_order>_trimmed_SequenceFile.tsv and\n"
+            "<cro_order>_trimmed_SequenceFileSet.tsv."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         parents=[parent],
     )
     trimmed.add_argument("s3_uri", help="s3://bucket/path/order")
-    trimmed.add_argument(
-        "--lab",
-        required=True,
-        help="Lab name or path, e.g. example-lab or /labs/example-lab/",
-    )
-    trimmed.add_argument(
-        "--alias-namespace",
-        default=None,
-        help="Alias namespace (default: the lab name)",
-    )
-    trimmed.add_argument(
-        "--out-dir",
-        default=None,
-        help="Directory for the SequenceFile TSV (default: alongside --output)",
-    )
     trimmed.add_argument(
         "-o",
         "--output",
@@ -1484,6 +1488,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Exit 1 if any per-file CRC or metadata fetch fails",
     )
+    _add_sheet_arguments(trimmed)
 
     scale_h5ad = subparsers.add_parser(
         "scale_h5ad",

@@ -12,7 +12,13 @@ from unittest.mock import patch
 import pytest
 
 from file_extract.cli import main
-from file_extract.constants import SEQUENCE_FILE_COLUMNS, TRIMMED_FASTQ_COLUMNS
+from file_extract.constants import (
+    FASTQ_COLUMNS,
+    SHEET_HELPER_COLUMNS,
+    SEQUENCE_FILE_COLUMNS,
+    SEQUENCE_FILE_SET_COLUMNS,
+)
+from file_extract.fastq import extract_fastq
 from file_extract.h5 import (
     choose_pipelines,
     extract_h5,
@@ -30,7 +36,6 @@ from file_extract.orders import (
     scope_to_pipelines,
 )
 from file_extract.trimmed import (
-    extract_trimmed_fastq,
     is_trimmed_fastq,
 )
 from tests.file_extract_helpers import MockS3Client
@@ -566,7 +571,7 @@ def _run_trimmed(
 ) -> int:
     with (
         patch("file_extract.cli.boto3.client", return_value=client),
-        patch("file_extract.cli.extract_trimmed_fastq", _inline(extract_trimmed_fastq)),
+        patch("file_extract.cli.extract_fastq", _inline(extract_fastq)),
     ):
         return main(
             [
@@ -574,6 +579,12 @@ def _run_trimmed(
                 f"s3://{BUCKET}/{PROJ}ORDER_A",
                 "--lab",
                 "/labs/example-lab/",
+                "--cro-order",
+                "ORDER_A",
+                "--is-pilot-order",
+                "false",
+                "--sequencing-platform",
+                "Example Platform",
                 "-o",
                 str(tmp_path / "ORDER_A_trimmed_fastq_info.tsv"),
                 *(["--out-dir", str(tmp_path)] if out_dir else []),
@@ -607,14 +618,34 @@ def test_trimmed_fastq_writes_sequence_file_rows(
     assert all(r["read_count"] == "7" for r in rows)
     assert all(r["crc64nvme_base64"] == "crc==" for r in rows)
     assert all(r["lab"] == "/labs/example-lab/" for r in rows)
-    # No SequenceFileSet sheet, and nothing named like the fastq mode's.
+    # A SequenceFileSet sheet too, like the fastq mode, named apart from it.
     assert sorted(p.name for p in tmp_path.iterdir()) == [
         "ORDER_A_trimmed_SequenceFile.tsv",
+        "ORDER_A_trimmed_SequenceFileSet.tsv",
         "ORDER_A_trimmed_fastq_info.tsv",
     ]
+    set_path = tmp_path / "ORDER_A_trimmed_SequenceFileSet.tsv"
+    assert set_path.read_text().splitlines()[0].split("\t") == SEQUENCE_FILE_SET_COLUMNS
+    sets = _sheet(set_path)
+    assert [r["aliases"] for r in sets] == [
+        '["example-lab:L1_S1_L001"]',
+        '["example-lab:L2_S1_L001"]',
+    ]
+    assert sets[0]["read1"] == "example-lab:L1_S1_L001_R1_001.fastq.gz"
+    assert sets[0]["read2"] == "example-lab:L1_S1_L001_R2_001.fastq.gz"
+    assert sets[0]["CRO_order"] == "ORDER_A"
+    assert sets[0]["sequencing_platform"] == "Example Platform"
 
     info = (tmp_path / "ORDER_A_trimmed_fastq_info.tsv").read_text().splitlines()
-    assert info[0].split("\t") == TRIMMED_FASTQ_COLUMNS
+    columns = FASTQ_COLUMNS + SHEET_HELPER_COLUMNS
+    assert info[0].split("\t") == columns
+    # sample_dir is the GroupID, not "trimmed".
+    sample_dir = columns.index("sample_dir")
+    assert [line.split("\t")[sample_dir] for line in info[1:]] == [
+        "GRP_1",
+        "GRP_1",
+        "GRP_2",
+    ]
     out = capsys.readouterr().out
     assert "derived_from" not in out and ".cram" not in out
     assert "By read: R1=2, R2=1" in out

@@ -204,16 +204,3 @@ TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
 # Info TSV column naming the order a file was sequenced in. Written only when a
 # run spans --resequencing-orders, so single-order outputs keep today's columns.
 SOURCE_ORDER_COLUMN = "source_order"
-
-# trimmed_fastq mode: the diagnostic TSV's columns.
-TRIMMED_FASTQ_COLUMNS = [
-    "filename",
-    "s3_uri",
-    "read",
-    "size_bytes",
-    "crc64nvme_base64",
-    "read_count",
-    "crc_error",
-    "metadata_error",
-    "group_id",
-]

@@ -99,37 +99,29 @@ Takes every flag from FASTQ mode, plus:
 
 ### Trimmed FASTQ mode
 
-The Biohub STARsolo pipeline trims each raw CRAM into FASTQs in `{GroupID}/trimmed/` and, when those exist, aligns them instead of the raw reads (see **STARsolo layout** under H5 mode). `trimmed_fastq` writes a SequenceFile row for each one.
+The Biohub STARsolo pipeline trims each raw CRAM into FASTQs in `{GroupID}/trimmed/` and, when those exist, aligns them instead of the raw reads (see **STARsolo layout** under H5 mode). `trimmed_fastq` is the FASTQ mode run on those trimmed FASTQs, so a STARsolo delivery is wrangled like a Cell Ranger delivery's `raw/` FASTQs: the same flags, the same SequenceFile and SequenceFileSet sheets, and the same diagnostic columns. Only the file filter and the output names differ.
 
 ```bash
-python -m file_extract trimmed_fastq s3://example-bucket/path/to/ORDER --lab example-lab
+python -m file_extract trimmed_fastq s3://example-bucket/path/to/ORDER \
+  --lab example-lab \
+  --cro-order ORDER \
+  --is-pilot-order false \
+  --sequencing-platform "Ultima Genomics UG 100"
 ```
 
-| Flag | Description |
-|------|-------------|
-| `--lab` | **Required.** `example-lab` or `/labs/example-lab/` |
-| `--alias-namespace` | Alias namespace (default: the lab name) |
-| `--out-dir` | Directory for the SequenceFile TSV (default: alongside `--output`) |
-| `-o`, `--output` | Diagnostic TSV (default: `<order>_trimmed_fastq_info.tsv`) |
-| `--workers` | Process pool size (default: min(64, n_files)) |
-| `--retries` | Max attempts per transient S3 error (default: 5) |
-| `--strict` | Exit 1 if any per-file CRC or metadata fetch fails |
-| `-v`, `--verbose` | Debug logging |
-| `-q`, `--quiet` | Disable progress bars |
+The flags are FASTQ mode's (see above), without `--no-require-raw` and `--resequencing-orders`.
 
-**Two files per run**, named apart from the `fastq` mode's so running both on one order overwrites neither:
+**Outputs**, named apart from FASTQ mode's so running both on one order overwrites neither:
 
 | File | Purpose |
 |------|---------|
-| `<order>_trimmed_SequenceFile.tsv` | One row per trimmed FASTQ, in SequenceFile column order |
-| `<order>_trimmed_fastq_info.tsv` | Diagnostics: `filename` · `s3_uri` · `read` · `size_bytes` · `crc64nvme_base64` · `read_count` · `crc_error` · `metadata_error` · `group_id` |
+| `<cro_order>_trimmed_SequenceFile.tsv` | One row per trimmed FASTQ |
+| `<cro_order>_trimmed_SequenceFileSet.tsv` | One set per (GroupID's `trimmed/` folder, read stem), as in FASTQ mode |
+| `<order>_trimmed_fastq_info.tsv` | Diagnostics, FASTQ mode's columns; `sample_dir` is the GroupID |
 
 - **What matches:** `*.fastq.gz` directly inside a GroupID's `trimmed/` folder, excluding names with `unmatched` (any case). Unlike FASTQ mode, a `_sample` in the name is kept, since it can be part of a library stem. Subfolders such as `trimmed/fastqc/`, any `trimmed/` under `processed/`, and the trimmer's `.csv`/`.json` stats are skipped.
-- **Enrichment:** CRC64NVME from S3 and `read_count` from the companion `-metadata.json`, as in FASTQ mode.
 - **No uCRAM link:** the trimmed FASTQs are what gets submitted (and sent to SRA). The raw unaligned CRAMs in `raw/` are not wrangled, so `derived_from` is left blank.
-- **No SequenceFileSet sheet**, only SequenceFile rows.
 - **One order per run**; there is no `--resequencing-orders`. Trimmed FASTQs sit in the order whose CRAM they came from, so run once per order.
-- **Alias collisions** are refused before any per-file request, as in FASTQ mode.
 
 ---
 
