@@ -58,7 +58,8 @@ def sample_for_key(key: str) -> str:
     A multiplexed Cell Ranger run (``cellranger multi``) has one h5 per sample
     under ``per_sample_outs/{sample}/``. A run that is not multiplexed (Cell
     Ranger count, or STARsolo) is one sample per GroupID folder, so ``sample``
-    is the GroupID, the same as ``library``. Blank only when neither is known.
+    is the GroupID, the same as ``library``: the folder before ``processed/``
+    or ``outs/``. Blank only when neither is in the key.
     """
     return extract_sample_name(key) or extract_library(key)
 
