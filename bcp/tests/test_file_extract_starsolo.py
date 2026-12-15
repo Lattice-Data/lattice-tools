@@ -30,7 +30,6 @@ from file_extract.orders import (
     scope_to_pipelines,
 )
 from file_extract.trimmed import (
-    cram_stem_for,
     extract_trimmed_fastq,
     is_trimmed_fastq,
 )
@@ -539,8 +538,6 @@ def test_trimmed_helpers() -> None:
     assert not is_trimmed_fastq("o/G/raw/x_R1_001.fastq.gz")
     assert not is_trimmed_fastq("o/G/trimmed/x_unmatched_R1_001.fastq.gz")
     assert not is_trimmed_fastq("o/G/trimmed/x_S1_L001_R1_001.csv")
-    assert cram_stem_for("Lib-1_S1_L001_R2_001.fastq.gz") == "Lib-1"
-    assert cram_stem_for("odd.fastq.gz") is None
 
 
 def _trimmed_keys() -> list[str]:
@@ -550,7 +547,6 @@ def _trimmed_keys() -> list[str]:
         f"{PROJ}ORDER_A/GRP_1/trimmed/L1_S1_L001_R1_001.fastq.gz",
         f"{PROJ}ORDER_A/GRP_1/trimmed/L1_S1_L001_R2_001.fastq.gz",
         f"{PROJ}ORDER_A/GRP_1/trimmed/L1_S1_L001_R1_001.csv",
-        # GRP_2's trimmed FASTQ has no raw CRAM beside it.
         f"{PROJ}ORDER_A/GRP_2/trimmed/L2_S1_L001_R1_001.fastq.gz",
         f"{PROJ}ORDER_A/GRP_2/raw/OTHER.cram",
         f"{PROJ}ORDER_A/GRP_3/raw/L3_R1_001.fastq.gz",
@@ -605,9 +601,8 @@ def test_trimmed_fastq_writes_sequence_file_rows(
         '["example-lab:L1_S1_L001_R2_001.fastq.gz"]',
         '["example-lab:L2_S1_L001_R1_001.fastq.gz"]',
     ]
-    assert rows[0]["derived_from"] == '["example-lab:L1.cram"]'
-    assert rows[1]["derived_from"] == '["example-lab:L1.cram"]'
-    assert rows[2]["derived_from"] == ""
+    # The raw uCRAMs are not wrangled: no derived_from link to them.
+    assert all(r["derived_from"] == "" for r in rows)
     assert all(r["file_format"] == "fastq" for r in rows)
     assert all(r["read_count"] == "7" for r in rows)
     assert all(r["crc64nvme_base64"] == "crc==" for r in rows)
@@ -621,7 +616,7 @@ def test_trimmed_fastq_writes_sequence_file_rows(
     info = (tmp_path / "ORDER_A_trimmed_fastq_info.tsv").read_text().splitlines()
     assert info[0].split("\t") == TRIMMED_FASTQ_COLUMNS
     out = capsys.readouterr().out
-    assert "no L2.cram in" in out
+    assert "derived_from" not in out and ".cram" not in out
     assert "By read: R1=2, R2=1" in out
 
 

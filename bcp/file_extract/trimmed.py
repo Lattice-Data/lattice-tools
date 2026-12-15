@@ -7,23 +7,20 @@ does, aligns those instead of the raw reads::
     {order}/{GroupID}/trimmed/{stem}_S1_L001_R1_001.fastq.gz
     {order}/{GroupID}/trimmed/{stem}_S1_L001_R2_001.fastq.gz
 
-Trimmed FASTQs are a product of the raw CRAM, not a new sequencing run, so
-they get SequenceFile rows whose ``derived_from`` is that CRAM's alias and no
-SequenceFileSet of their own. Each FASTQ is enriched like a raw one: CRC64NVME
+The trimmed FASTQs are what gets submitted (and sent to SRA); the raw
+unaligned CRAMs are not wrangled, so ``derived_from`` is left blank and no
+SequenceFileSet is written. Each FASTQ is enriched like a raw one: CRC64NVME
 from S3, ``read_count`` from its ``-metadata.json``.
 """
 
 from __future__ import annotations
 
-import json
-import re
 from collections import Counter
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from .constants import SEQUENCE_FILE_COLUMNS, TRIMMED_FASTQ_COLUMNS
-from .cram import is_target_file as is_target_cram
 from .enrich import fetch_results
 from .models import ListedObject, RunSummary
 from .s3_utils import s3_uri_for
@@ -39,12 +36,6 @@ from .sheets import (
 from .tsv_writer import TsvWriter
 
 TRIMMED_SEGMENT = "/trimmed/"
-RAW_SEGMENT = "/raw/"
-
-# ``{stem}_S1_L001_R1_001.fastq.gz`` -> ``{stem}``, the raw CRAM's stem.
-_TRIMMED_NAME_RE = re.compile(
-    r"^(?P<stem>.+)_S\d+_L\d{3}_(?:R[123]|I[12])_\d{3}\.fastq\.gz$"
-)
 
 
 def is_trimmed_fastq(key: str) -> bool:
@@ -62,17 +53,10 @@ def is_trimmed_fastq(key: str) -> bool:
 
 
 def group_dir_for(key: str) -> str:
-    """The GroupID folder holding ``trimmed/`` or ``raw/``."""
-    for segment in (TRIMMED_SEGMENT, RAW_SEGMENT):
-        if segment in key:
-            return key.rsplit(segment, 1)[0]
+    """The GroupID folder holding ``trimmed/``."""
+    if TRIMMED_SEGMENT in key:
+        return key.rsplit(TRIMMED_SEGMENT, 1)[0]
     return key.rsplit("/", 1)[0]
-
-
-def cram_stem_for(filename: str) -> str | None:
-    """The raw CRAM stem a trimmed FASTQ was made from, or None."""
-    match = _TRIMMED_NAME_RE.match(filename)
-    return match.group("stem") if match else None
 
 
 def default_trimmed_output_names(
@@ -91,47 +75,19 @@ def default_trimmed_output_names(
 
 @dataclass(frozen=True)
 class TrimmedListing:
-    """One traversal: the trimmed FASTQs, and the raw CRAMs per GroupID folder."""
+    """One traversal: the trimmed FASTQs."""
 
     targets: tuple[ListedObject, ...] = ()
-    # GroupID folder -> CRAM basename -> key.
-    crams: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def scan_trimmed_listing(s3_client: Any, bucket: str, prefix: str) -> TrimmedListing:
     targets: list[ListedObject] = []
-    crams: dict[str, dict[str, str]] = {}
     paginator = s3_client.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
         for obj in page.get("Contents", []):
-            key = obj["Key"]
-            if is_trimmed_fastq(key):
-                targets.append(ListedObject(key=key, size_bytes=obj["Size"]))
-            elif is_target_cram(key, require_raw=True):
-                crams.setdefault(group_dir_for(key), {})[key.rsplit("/", 1)[-1]] = key
-    return TrimmedListing(targets=tuple(targets), crams=crams)
-
-
-def derived_from_for(
-    record: SequenceFileRecord, listing: TrimmedListing, namespace: str
-) -> list[str]:
-    """``["{lab}:{stem}.cram"]`` when the GroupID's raw/ holds that CRAM."""
-    stem = cram_stem_for(record.filename)
-    if stem is None:
-        return []
-    cram = f"{stem}.cram"
-    if cram not in listing.crams.get(group_dir_for(record.key), {}):
-        return []
-    return [f"{namespace}:{cram}"]
-
-
-def no_raw_cram_warning(record: SequenceFileRecord) -> str:
-    stem = cram_stem_for(record.filename)
-    expected = f"{stem}.cram" if stem else "a CRAM matching its name"
-    return (
-        f"derived_from is empty for {record.filename}: no {expected} in "
-        f"{group_dir_for(record.key)}/raw/"
-    )
+            if is_trimmed_fastq(obj["Key"]):
+                targets.append(ListedObject(key=obj["Key"], size_bytes=obj["Size"]))
+    return TrimmedListing(targets=tuple(targets))
 
 
 def extract_trimmed_fastq(
@@ -158,7 +114,6 @@ def extract_trimmed_fastq(
     if not listing.targets:
         return RunSummary(total=0)
 
-    namespace = lab.namespace
     records = sorted(
         (
             build_fastq_record(
@@ -170,7 +125,7 @@ def extract_trimmed_fastq(
         ),
         key=lambda record: record.sort_key,
     )
-    validate_plan(records, namespace=namespace)
+    validate_plan(records, namespace=lab.namespace)
 
     results = fetch_results(
         s3_client,
@@ -198,9 +153,6 @@ def extract_trimmed_fastq(
         if crc_err or meta_err:
             summary.failures.append((record.key, crc_err, meta_err))
 
-        derived = derived_from_for(record, listing, namespace)
-        if not derived:
-            summary.warnings.append(no_raw_cram_warning(record))
         crc = result["crc"] if isinstance(result["crc"], str) else None
         read_count = (
             result["read_count"] if isinstance(result["read_count"], int) else None
@@ -216,15 +168,9 @@ def extract_trimmed_fastq(
                 crc_err,
                 meta_err,
                 group_dir_for(record.key).rsplit("/", 1)[-1],
-                json.dumps(derived),
             ]
         )
-        enriched.append(
-            replace(
-                enrich_record(record, crc=crc, read_count=read_count),
-                derived_from=tuple(derived),
-            )
-        )
+        enriched.append(enrich_record(record, crc=crc, read_count=read_count))
 
     summary.read_tally = dict(read_tally)
     write_sheet(

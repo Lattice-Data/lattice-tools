@@ -335,7 +335,7 @@ def _run_trimmed_fastq(args: argparse.Namespace) -> int:
     print(f"Bucket: {location.bucket}")
     print(f"Prefix: {location.prefix}")
     print(f"Lab: {lab.path} | alias namespace: {lab.namespace}")
-    print("Listing {GroupID}/trimmed/ fastq.gz files and raw/ CRAMs ...")
+    print("Listing {GroupID}/trimmed/ fastq.gz files ...")
 
     s3_client = boto3.client("s3")
     listing = scan_trimmed_listing(s3_client, location.bucket, location.prefix)
@@ -1443,10 +1443,9 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "List the FASTQs directly inside each {GroupID}/trimmed/ folder\n"
             "and write SequenceFile rows for them: CRC64NVME, read_count from\n"
-            "the companion -metadata.json, and file_size. derived_from is the\n"
-            "raw CRAM each was trimmed from, {GroupID}/raw/{stem}.cram, as\n"
-            '["<namespace>:<stem>.cram"]. No SequenceFileSet sheet is written:\n'
-            "trimmed FASTQs come from a raw CRAM, not a new sequencing run."
+            "the companion -metadata.json, and file_size. The raw unaligned\n"
+            "CRAMs are not wrangled: derived_from is left blank, and no\n"
+            "SequenceFileSet sheet is written."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         parents=[parent],

@@ -122,12 +122,12 @@ python -m file_extract trimmed_fastq s3://example-bucket/path/to/ORDER --lab exa
 | File | Purpose |
 |------|---------|
 | `<order>_trimmed_SequenceFile.tsv` | One row per trimmed FASTQ, in SequenceFile column order |
-| `<order>_trimmed_fastq_info.tsv` | Diagnostics: `filename` · `s3_uri` · `read` · `size_bytes` · `crc64nvme_base64` · `read_count` · `crc_error` · `metadata_error` · `group_id` · `derived_from` |
+| `<order>_trimmed_fastq_info.tsv` | Diagnostics: `filename` · `s3_uri` · `read` · `size_bytes` · `crc64nvme_base64` · `read_count` · `crc_error` · `metadata_error` · `group_id` |
 
 - **What matches:** `*.fastq.gz` directly inside a GroupID's `trimmed/` folder, excluding names with `unmatched` (any case). Unlike FASTQ mode, a `_sample` in the name is kept, since it can be part of a library stem. Subfolders such as `trimmed/fastqc/`, any `trimmed/` under `processed/`, and the trimmer's `.csv`/`.json` stats are skipped.
 - **Enrichment:** CRC64NVME from S3 and `read_count` from the companion `-metadata.json`, as in FASTQ mode.
-- **`derived_from`:** trimmed FASTQs are a product of the raw CRAM, not a new sequencing run, so each row's `derived_from` is that CRAM's alias, `["<namespace>:<stem>.cram"]`, where `<stem>` is the FASTQ name minus `_S1_L001_R1_001.fastq.gz`. The CRAM must be in the same GroupID's `raw/`. When it is not, the cell is left blank and the run warns.
-- **No SequenceFileSet sheet.** The raw CRAM's set already describes the sequencing run.
+- **No uCRAM link:** the trimmed FASTQs are what gets submitted (and sent to SRA). The raw unaligned CRAMs in `raw/` are not wrangled, so `derived_from` is left blank.
+- **No SequenceFileSet sheet**, only SequenceFile rows.
 - **One order per run**; there is no `--resequencing-orders`. Trimmed FASTQs sit in the order whose CRAM they came from, so run once per order.
 - **Alias collisions** are refused before any per-file request, as in FASTQ mode.
 
@@ -175,7 +175,7 @@ One set per (sample directory, read stem), so separate lanes become separate set
 ### Columns left blank on purpose
 
 - **`library`** links to a Library object whose alias is not derivable from the S3 layout: a sample directory `…/GROUP_003_003/raw/` may correspond to library alias `…:library-GROUP-003`, a mapping only the submitter holds. Fill it by lookup — the diagnostic TSV carries `sample_dir` (the directory naming the CRO group) and `set_alias` (the key into the SequenceFileSet sheet) for exactly this.
-- **`derived_from`** (except in `trimmed_fastq`, where it names the raw CRAM), **`description`**, **`submitter_comment`**, **`uuid`** are left for the submitter or the server.
+- **`derived_from`**, **`description`**, **`submitter_comment`**, **`uuid`** are left for the submitter or the server.
 
 ### H5 mode
 

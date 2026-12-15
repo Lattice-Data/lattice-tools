@@ -216,5 +216,4 @@ TRIMMED_FASTQ_COLUMNS = [
     "crc_error",
     "metadata_error",
     "group_id",
-    "derived_from",
 ]
