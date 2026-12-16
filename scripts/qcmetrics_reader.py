@@ -131,6 +131,8 @@ def read_cr_html(file):
 				elif data.get('data'):
 					temp_json = data['data']['library_websummary']['header_info']
 					pipeline_info_table = data['data']['sample_websummary']['gex_tab']['content']['parameters_table']
+				elif data.get('library'):
+					pipeline_info_table = data['library']['data']['gex_tab']['content']['parameters_table']
 				info_list = pipeline_info_table['rows']
 				for pair in info_list:
 					temp_json[pair[0]] = pair[1]
