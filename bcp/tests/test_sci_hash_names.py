@@ -24,7 +24,7 @@ from sci_hash_names.metadata import (
     parse_metadata_csv,
 )
 from sci_hash_names.names import dot_name, has_non_ascii
-from sci_hash_names.s3io import count_csv_column
+from sci_hash_names.s3io import count_csv_column, describe_s3_error, is_token_problem
 
 ROOT = "s3://bucket/labalpha-seahub-bcp"
 
@@ -547,3 +547,103 @@ def test_pseudosample_column_is_used_as_written_and_checked_for_lost_zeros():
     assert [u.row.pseudosample for u in unresolved] == ["25.002"]
     (defect,) = find_bbi_defects(rows)
     assert (defect.column, defect.likely_intended_guess) == ("pseudosample", "25.0020")
+
+
+# --- review findings on the pull request ------------------------------------
+
+
+def test_no_cell_counts_does_not_claim_the_hash_table_is_missing(tmp_path):
+    code, _ = run_cli(
+        tmp_path,
+        FakeStore(bbi_experiment()),
+        BBI_SHEET,
+        "--experiment",
+        f"{ROOT}/EXPB/",
+        "--no-cell-counts",
+    )
+    assert code == cli.EXIT_OK
+    review = read(tmp_path, "review.EXPB.tsv")
+    assert {tuple(row[4:6]) for row in review[1:]} == {("", "cell counts not read")}
+
+
+def test_aborted_run_removes_the_outputs_of_an_earlier_run(tmp_path):
+    store = FakeStore(bbi_experiment())
+    (tmp_path / "notes.txt").write_text("mine", encoding="utf-8")
+    code, _ = run_cli(tmp_path, store, BBI_SHEET, "--experiment", f"{ROOT}/EXPB/")
+    assert code == cli.EXIT_OK and (tmp_path / "mapping.sheet1.tsv").exists()
+    broken = BBI_SHEET.replace("EXPB_P01_B1_Bl2,CCCC", "EXPB_P01_B1_Bl2,TTTT")
+    code, said = run_cli(tmp_path, store, broken, "--experiment", f"{ROOT}/EXPB/")
+    assert code == cli.EXIT_UNRESOLVED
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "bbi_id_defects.tsv",
+        "hash_sheet_copies.tsv",
+        "notes.txt",
+        "repeated_lines.tsv",
+        "unresolved_rows.tsv",
+    ]
+    assert any("Removed" in line for line in said)
+
+
+class FakeClientError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.response = {"Error": {"Code": code, "Message": message}}
+
+
+def test_permission_error_on_an_sso_role_is_not_called_an_expired_token():
+    denied = FakeClientError(
+        "AccessDenied",
+        "User: arn:aws:sts::000000000000:assumed-role/AWSReservedSSO_Reader_abc/me "
+        "is not authorized to perform: s3:ListBucket",
+    )
+    assert not is_token_problem(denied)
+    message = describe_s3_error(denied, "biohub")
+    assert "expired" not in message and "aws sso login" not in message
+    assert "not authorized to perform: s3:ListBucket" in message
+
+
+def test_expired_token_gets_the_login_hint_and_keeps_the_original_text():
+    expired = FakeClientError("ExpiredToken", "The provided token has expired.")
+    UnauthorizedSSOTokenError = type("UnauthorizedSSOTokenError", (Exception,), {})
+    for exc in (expired, UnauthorizedSSOTokenError("refresh failed")):
+        message = describe_s3_error(exc, "biohub")
+        assert "aws sso login --profile lattice" in message
+        assert str(exc) in message
+
+
+def test_two_names_with_the_same_identifier_are_unresolved():
+    objects = {
+        f"{ROOT}/EXPA/processed/L1/Run_1/hash_sample_sheet_1.txt": (
+            "IWP-2\tAAAA\t1\nIWP_2\tCCCC\t1\nOther\tGGGG\t1\n"
+        )
+    }
+    objects |= name_file("EXPA", "L1", "Bl1", ["IWP.2", "Other"])
+    exp = load_experiment(FakeStore(objects), f"{ROOT}/EXPA/")
+    assert find_repeats([exp]) == []
+    rows = parse_metadata_csv(
+        "sample_name,nuclear_hash_oligo\nS_A1_Bl1,AAAA\nS_B1_Bl1,CCCC\nS_C1_Bl1,GGGG\n",
+        sheet="s",
+    )
+    resolved, unresolved = resolve(rows, [exp])
+    assert [r.identifier for r in resolved] == ["Other"]
+    assert {u.row.sample_name for u in unresolved} == {"S_A1_Bl1", "S_B1_Bl1"}
+    assert all("share identifier 'IWP.2'" in u.reason for u in unresolved)
+
+
+def test_experiments_that_disagree_on_a_name_leave_the_row_unresolved():
+    objects = {}
+    for exp, name in (("EXPB", "DrugX_1"), ("EXPD", "DrugY_1")):
+        objects[
+            f"{ROOT}/{exp}/processing_resources/hash_samplesheet-RNA3-000-25.0009"
+        ] = f"{name}\tAAAA\t1\n"
+        objects |= name_file(exp, "L1", "25.0009", [name.replace("_", ".")])
+    store = FakeStore(objects)
+    experiments = [load_experiment(store, f"{ROOT}/{e}/") for e in ("EXPB", "EXPD")]
+    rows = parse_metadata_csv(
+        "sample_name,nuclear_hash_oligo,BBI_ID\nS_A1_Bl1,AAAA,25.0009\n", sheet="s"
+    )
+    resolved, unresolved = resolve(rows, experiments)
+    assert resolved == []
+    (problem,) = unresolved
+    assert "experiments disagree on the name" in problem.reason
+    assert "EXPB DrugX.1" in problem.reason and "EXPD DrugY.1" in problem.reason

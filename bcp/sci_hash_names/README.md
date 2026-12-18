@@ -25,7 +25,7 @@ All files are read and written as UTF-8, stated in the code.
 ## Run
 
 ```bash
-AWS_PROFILE=biohub python -m bcp.sci_hash_names \
+python -m bcp.sci_hash_names \
   --sheet "https://docs.google.com/spreadsheets/d/<id>/edit" \
   --experiment "s3://{bucket}/{lab}-seahub-bcp/{ExperimentID}/" \
   --out ~/hash_names/<order>
@@ -39,16 +39,20 @@ carry lab and experiment names and this repository is public.
 | `--sheet LINK` | A metadata sheet of the order. The first tab is read live. Repeat for every sheet of the order. The sheet must be readable by link. A local `.csv` path also works. |
 | `--experiment [NAME=]S3_URI` | The experiment folder in the lab bucket. Repeat when the order spans several experiments. With `NAME=`, only sheet rows whose `experiment_name` is `NAME` are looked up in that experiment; use it when two experiments of the order share pseudosample names (`Bl1`). Rows whose `experiment_name` matches no experiment given are left out and get an empty `hash_identifier` in the mapping. |
 | `--out DIR` | Output folder. |
-| `--profile NAME` | AWS profile for S3. Default `biohub`. The default credentials are never used. |
+| `--profile NAME` | AWS profile for S3. Default `biohub`. This option is the only way to choose the profile: the `AWS_PROFILE` environment variable and the default credentials are never used. |
 | `--example-sample-name NAME` | `sample_name` of a template example row to skip. Repeatable. Rows whose first cell starts with `#` are always skipped. |
 | `--expect EXPERIMENT=N` | Expected number of identifiers for an experiment. A different number fails the run. |
 | `--compare-to-sample-name` | For labs that name hashes after `sample_name`: also report whether each identifier equals `sample_name` under the dot rule. A check, not the method. |
-| `--no-cell-counts` | Do not read the hash tables. |
+| `--no-cell-counts` | Do not read the hash tables. The count is empty and the note says `cell counts not read`. |
 
 If the AWS token has expired the script says so and names the command to run:
 `aws sso login --profile lattice`.
 
 ## Outputs
+
+Every run first deletes its own output files from `--out` (the files in the
+table below, nothing else), so a run that stops early never leaves an earlier
+run's mapping behind.
 
 | File | What it is |
 |---|---|

@@ -9,9 +9,41 @@ from collections import Counter
 from . import ENCODING
 
 DEFAULT_PROFILE = "biohub"
+# The login command names the sign-in profile, not the profile in use, on
+# purpose: ``lattice`` is the SSO sign-in profile, and ``biohub`` only assumes
+# a role with ``lattice`` as its source. Logging in to ``lattice`` is what
+# renews the token for ``biohub``.
 SSO_LOGIN_HINT = "aws sso login --profile lattice"
 
-_EXPIRED_MARKERS = ("ExpiredToken", "SSO", "Token has expired", "RequestExpired")
+# botocore exception classes raised when the SSO token is missing or expired,
+# and AWS error codes for an expired session. Matched exactly: an AccessDenied
+# that merely names an AWSReservedSSO_... role is a permission error.
+_TOKEN_ERROR_CLASSES = frozenset(
+    {"SSOTokenLoadError", "UnauthorizedSSOTokenError", "TokenRetrievalError"}
+)
+_EXPIRED_ERROR_CODES = frozenset(
+    {"ExpiredToken", "ExpiredTokenException", "RequestExpired"}
+)
+
+
+def is_token_problem(exc: Exception) -> bool:
+    """True when ``exc`` means the AWS token is missing or has expired."""
+    if type(exc).__name__ in _TOKEN_ERROR_CLASSES:
+        return True
+    response = getattr(exc, "response", None)
+    code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+    return code in _EXPIRED_ERROR_CODES
+
+
+def describe_s3_error(exc: Exception, profile: str) -> str:
+    """Message for an S3 failure. The original error text is always kept."""
+    text = f"{type(exc).__name__}: {exc}"
+    if is_token_problem(exc):
+        return (
+            f"The AWS token for profile {profile!r} has expired or is missing. "
+            f"Run:  {SSO_LOGIN_HINT}\n(original error: {text})"
+        )
+    return f"S3 read failed with profile {profile!r}: {text}"
 
 
 class S3AccessError(RuntimeError):
@@ -42,13 +74,7 @@ class S3Store:
             raise self._guard(exc) from exc
 
     def _guard(self, exc: Exception) -> Exception:
-        text = f"{type(exc).__name__}: {exc}"
-        if any(marker in text for marker in _EXPIRED_MARKERS):
-            return S3AccessError(
-                f"The AWS token for profile {self.profile!r} has expired or is "
-                f"missing. Run:  {SSO_LOGIN_HINT}"
-            )
-        return S3AccessError(f"S3 read failed with profile {self.profile!r}: {text}")
+        return S3AccessError(describe_s3_error(exc, self.profile))
 
     def list_uris(self, prefix_uri: str) -> list[str]:
         bucket, prefix = split_uri(prefix_uri)

@@ -8,12 +8,47 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from . import ENCODING
-from .core import NO_HASH_TABLE_NOTE, Checked, Repeat, Leftover, Resolved, Unresolved
+from .core import (
+    COUNTS_NOT_READ_NOTE,
+    NO_HASH_TABLE_NOTE,
+    Checked,
+    Repeat,
+    Leftover,
+    Resolved,
+    Unresolved,
+)
 from .hash_sheets import SheetCopy
 from .metadata import BbiDefect, SampleRow
 from .names import dot_name, has_non_ascii
 
 NON_ASCII_MARK = "non-ASCII"
+
+
+# Every file a run can write. They are removed at the start of a run, so a
+# run that stops early cannot leave an earlier run's mapping next to its own
+# reports.
+OUTPUT_PATTERNS = (
+    "mapping.sheet*.tsv",
+    "review.*.tsv",
+    "leftovers.tsv",
+    "unresolved_rows.tsv",
+    "repeated_lines.tsv",
+    "hash_sheet_copies.tsv",
+    "bbi_id_defects.tsv",
+)
+
+
+def clear_outputs(out_dir: Path) -> list[Path]:
+    """Delete this tool's output files from ``out_dir``; nothing else is touched."""
+    removed: list[Path] = []
+    if not out_dir.is_dir():
+        return removed
+    for pattern in OUTPUT_PATTERNS:
+        for path in sorted(out_dir.glob(pattern)):
+            if path.is_file():
+                path.unlink()
+                removed.append(path)
+    return removed
 
 
 def write_tsv(path: Path, header: Sequence[str], rows: Iterable[Sequence]) -> Path:
@@ -70,14 +105,21 @@ def write_reviews(
     for experiment, items in by_experiment.items():
         table = []
         for item in items:
-            counts = checked.cells.get((experiment, item.pseudosample))
+            key = (experiment, item.pseudosample)
+            counts = checked.cells.get(key)
+            if counts is not None:
+                note = ""
+            elif key in checked.tables_not_read:
+                note = COUNTS_NOT_READ_NOTE
+            else:
+                note = NO_HASH_TABLE_NOTE
             line = [
                 item.row.sample_name,
                 item.pseudosample,
                 item.row.oligo,
                 item.identifier,
                 "" if counts is None else counts.get(item.identifier, 0),
-                NO_HASH_TABLE_NOTE if counts is None else "",
+                note,
                 NON_ASCII_MARK if has_non_ascii(item.identifier) else "",
             ]
             if compare_to_sample_name:

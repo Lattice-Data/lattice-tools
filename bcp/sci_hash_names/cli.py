@@ -91,7 +91,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-cell-counts",
         action="store_true",
-        help="Skip reading the hash tables; the cell count column stays empty.",
+        help="Skip reading the hash tables; the cell count column stays empty "
+        "and the note says the counts were not read.",
     )
     return parser
 
@@ -114,6 +115,9 @@ def run(
     say: Callable[[str], None] = print,
 ) -> int:
     out_dir: Path = args.out
+    stale = reports.clear_outputs(out_dir)
+    if stale:
+        say(f"Removed {len(stale)} output files of an earlier run from {out_dir}")
     expected = _parse_expect(args.expect)
     examples = frozenset(args.example_sample_name)
 

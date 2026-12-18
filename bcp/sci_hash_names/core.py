@@ -30,6 +30,7 @@ _NAME_FILE_RE = re.compile(r"/([^/]+)-\d+\.hashumis_hashes\.txt$")
 _HASH_TABLE_RE = re.compile(r"/([^/]+)-\d+_hash_table\.raw\.csv$")
 HASH_TABLE_NAME_COLUMN = "top_oligo"
 NO_HASH_TABLE_NOTE = "no hash table uploaded"
+COUNTS_NOT_READ_NOTE = "cell counts not read"
 _READ_THREADS = 8
 
 
@@ -109,8 +110,10 @@ class Checked:
     """What the S3 name files and hash tables say about the resolved rows."""
 
     leftovers: list[Leftover] = field(default_factory=list)
-    # (experiment, pseudosample) -> cells per identifier; absent = no hash table
+    # (experiment, pseudosample) -> cells per identifier, for hash tables read
     cells: dict[tuple[str, str], Counter] = field(default_factory=dict)
+    # (experiment, pseudosample) that have a hash table which was not read
+    tables_not_read: set[tuple[str, str]] = field(default_factory=set)
     # experiment -> number of distinct (pseudosample, identifier) pairs
     identifier_totals: dict[str, int] = field(default_factory=dict)
 
@@ -352,7 +355,9 @@ def check_against_s3(
             table_uris = exp.table_files.get(pseudosample, [])
             if not table_uris:
                 continue
-            if count_cells:
+            if not count_cells:
+                checked.tables_not_read.add(key)
+            else:
                 with ThreadPoolExecutor(_READ_THREADS) as pool:
                     counters = list(
                         pool.map(
